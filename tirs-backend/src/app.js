@@ -4,6 +4,13 @@ const helmet = require("helmet");
 
 const authRoutes = require("./routes/authRoutes");
 const driverRoutes = require("./routes/driverRoutes");
+const adminRoutes = require("./routes/adminRoutes");
+const enforcerRoutes = require("./routes/enforcerRoutes");
+const violationTypeRoutes = require("./routes/violationTypeRoutes");
+const apprehensionRoutes = require("./routes/apprehensionRoutes");
+const systemSettingRoutes = require("./routes/systemSettingRoutes");
+const todaRoutes = require("./routes/todaRoutes");
+
 const errorHandler = require("./middleware/errorHandler");
 const pool = require("./config/db");
 
@@ -41,7 +48,13 @@ app.get("/api/test-db", async (req, res) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/admins", adminRoutes);
 app.use("/api/drivers", driverRoutes);
+app.use("/api/enforcers", enforcerRoutes);
+app.use("/api/violation-types", violationTypeRoutes);
+app.use("/api/apprehensions", apprehensionRoutes);
+app.use("/api/settings", systemSettingRoutes);
+app.use("/api/todas", todaRoutes);
 
 app.use(errorHandler);
 module.exports = app;

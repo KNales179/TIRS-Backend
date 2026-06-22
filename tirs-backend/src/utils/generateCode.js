@@ -1,3 +1,4 @@
+// src/utils/generateCode.js
 const generateCode = (prefix) => {
   const date = new Date();
 

@@ -4,7 +4,6 @@ class Enforcer {
   static async create(data) {
     const [result] = await pool.query(
       `INSERT INTO enforcers (
-        user_id,
         enforcer_code,
         first_name,
         middle_name,
@@ -12,22 +11,19 @@ class Enforcer {
         suffix,
         contact_number,
         address,
-        position,
-        assigned_area,
-        profile_photo
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        photo_url,
+        status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
-        data.user_id,
         data.enforcer_code,
         data.first_name,
-        data.middle_name,
+        data.middle_name || null,
         data.last_name,
-        data.suffix,
-        data.contact_number,
-        data.address,
-        data.position,
-        data.assigned_area,
-        data.profile_photo,
+        data.suffix || null,
+        data.contact_number || null,
+        data.address || null,
+        data.photo_url || null,
+        data.status || "ACTIVE",
       ]
     );
 
@@ -35,8 +31,57 @@ class Enforcer {
   }
 
   static async findAll() {
-    const [rows] = await pool.query(`SELECT * FROM enforcers`);
+    const [rows] = await pool.query(
+      `SELECT * FROM enforcers ORDER BY created_at DESC`
+    );
+
     return rows;
+  }
+
+  static async findById(id) {
+    const [rows] = await pool.query(
+      `SELECT * FROM enforcers WHERE id = ?`,
+      [id]
+    );
+
+    return rows[0];
+  }
+
+  static async update(id, data) {
+    const [result] = await pool.query(
+      `UPDATE enforcers SET
+        first_name = ?,
+        middle_name = ?,
+        last_name = ?,
+        suffix = ?,
+        contact_number = ?,
+        address = ?,
+        photo_url = ?,
+        status = ?
+      WHERE id = ?`,
+      [
+        data.first_name,
+        data.middle_name || null,
+        data.last_name,
+        data.suffix || null,
+        data.contact_number || null,
+        data.address || null,
+        data.photo_url || null,
+        data.status || "ACTIVE",
+        id,
+      ]
+    );
+
+    return result;
+  }
+
+  static async softDelete(id) {
+    const [result] = await pool.query(
+      `UPDATE enforcers SET status = 'INACTIVE' WHERE id = ?`,
+      [id]
+    );
+
+    return result;
   }
 }
 

@@ -1,24 +1,19 @@
+// middleware/userAuth.js
+
 const jwt = require("jsonwebtoken");
 
 const userAuth = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
 
-    if (!authHeader) {
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
       return res.status(401).json({
         success: false,
-        message: "No token provided",
+        message: "No token provided or invalid token format",
       });
     }
 
     const token = authHeader.split(" ")[1];
-
-    if (!token) {
-      return res.status(401).json({
-        success: false,
-        message: "Invalid token format",
-      });
-    }
 
     const decoded = jwt.verify(token, process.env.JWT_SECRET);
 

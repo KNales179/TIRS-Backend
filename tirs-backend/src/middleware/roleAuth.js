@@ -1,9 +1,15 @@
+// middleware/roleAuth.js
+
 const roleAuth = (...allowedRoles) => {
   return (req, res, next) => {
     try {
-      const userRole = req.user.role;
+      const userRole = String(req.user?.role || "").toUpperCase();
 
-      if (!allowedRoles.includes(userRole)) {
+      const normalizedAllowedRoles = allowedRoles.map((role) =>
+        String(role).toUpperCase()
+      );
+
+      if (!userRole || !normalizedAllowedRoles.includes(userRole)) {
         return res.status(403).json({
           success: false,
           message: "Access denied",

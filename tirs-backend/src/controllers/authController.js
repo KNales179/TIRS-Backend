@@ -1,74 +1,73 @@
+// controllers/authController.js
+
 const bcrypt = require("bcrypt");
 const jwt = require("jsonwebtoken");
 
-const User = require("../models/User");
+const Admin = require("../models/Admin");
+const generateCode = require("../utils/generateCode");
 
-const generateToken = (user) => {
+const generateToken = (admin) => {
   return jwt.sign(
     {
-      id: user.id,
-      username: user.username,
-      role: user.role,
+      id: admin.id,
+      username: admin.username,
+      role: admin.role,
+      must_change_password: admin.must_change_password,
     },
     process.env.JWT_SECRET,
     {
-      expiresIn: "1d",
+      expiresIn: process.env.JWT_EXPIRES_IN || "1d",
     }
   );
 };
 
 class AuthController {
-  static async register(req, res) {
+  static async bootstrapSuperAdmin(req, res) {
     try {
-      const {
-        full_name,
-        username,
-        password,
-        role,
-      } = req.body;
+      const totalSuperAdmins = await Admin.countSuperAdmins();
 
-      if (
-        !full_name ||
-        !username ||
-        !password
-      ) {
-        return res.status(400).json({
+      if (totalSuperAdmins > 0) {
+        return res.status(403).json({
           success: false,
-          message: "Please complete all required fields",
+          message: "Super admin already exists",
         });
       }
 
-      const existingUser = await User.findByUsername(username);
+      const tempPassword =
+        process.env.DEFAULT_SUPER_ADMIN_PASSWORD || "TIRS-SUPER-ADMIN-123";
 
-      if (existingUser) {
-        return res.status(400).json({
-          success: false,
-          message: "Username already exists",
-        });
-      }
+      const hashedPassword = await bcrypt.hash(tempPassword, 10);
 
-      const password_hash = await bcrypt.hash(password, 10);
+      const adminCode = generateCode("ADM");
 
-      await User.create({
-        full_name,
-        username,
-        password_hash,
-        role: role || "viewer",
+      await Admin.create({
+        admin_code: adminCode,
+        full_name: "Temporary Super Admin",
+        username: "superadmin",
+        email: null,
+        password: hashedPassword,
+        role: "SUPER_ADMIN",
+        status: "ACTIVE",
+        must_change_password: true,
       });
 
       return res.status(201).json({
         success: true,
-        message: "User registered successfully",
+        message: "Bootstrap super admin created successfully",
+        login: {
+          username: "superadmin",
+          temporary_password: tempPassword,
+        },
       });
     } catch (error) {
-        console.error("REGISTER ERROR:", error);
+      console.error("BOOTSTRAP SUPER ADMIN ERROR:", error);
 
-        return res.status(500).json({
-          success: false,
-          message: "Registration failed",
-          error: error.message || String(error),
-        });
-      }
+      return res.status(500).json({
+        success: false,
+        message: "Failed to bootstrap super admin",
+        error: error.message || String(error),
+      });
+    }
   }
 
   static async login(req, res) {
@@ -82,19 +81,23 @@ class AuthController {
         });
       }
 
-      const user = await User.findByUsername(username);
+      const admin = await Admin.findByUsername(username);
 
-      if (!user) {
+      if (!admin) {
         return res.status(401).json({
           success: false,
           message: "Invalid credentials",
         });
       }
 
-      const isMatch = await bcrypt.compare(
-        password,
-        user.password_hash
-      );
+      if (admin.status !== "ACTIVE") {
+        return res.status(403).json({
+          success: false,
+          message: "Admin account is not active",
+        });
+      }
+
+      const isMatch = await bcrypt.compare(password, admin.password);
 
       if (!isMatch) {
         return res.status(401).json({
@@ -103,33 +106,95 @@ class AuthController {
         });
       }
 
-      const token = generateToken(user);
+      const token = generateToken(admin);
 
       return res.status(200).json({
         success: true,
-        message: "Login successful",
+        message: admin.must_change_password
+          ? "Login successful. Password change required."
+          : "Login successful",
+        must_change_password: Boolean(admin.must_change_password),
         token,
         user: {
-          id: user.id,
-          full_name: user.full_name,
-          username: user.username,
-          role: user.role,
+          id: admin.id,
+          full_name: admin.full_name,
+          username: admin.username,
+          email: admin.email,
+          role: admin.role,
         },
       });
     } catch (error) {
+      console.error("LOGIN ERROR:", error);
+
       return res.status(500).json({
         success: false,
         message: "Login failed",
-        error: error.message,
+        error: error.message || String(error),
+      });
+    }
+  }
+
+  static async completeFirstLogin(req, res) {
+    try {
+      const { username, full_name, email, new_password } = req.body;
+
+      if (!username || !full_name || !email || !new_password) {
+        return res.status(400).json({
+          success: false,
+          message: "Username, full name, email, and new password are required",
+        });
+      }
+
+      if (new_password.length < 8) {
+        return res.status(400).json({
+          success: false,
+          message: "Password must be at least 8 characters",
+        });
+      }
+
+      const existingUsername = await Admin.findByUsername(username);
+
+      if (
+        existingUsername &&
+        Number(existingUsername.id) !== Number(req.user.id)
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Username already exists",
+        });
+      }
+
+      const hashedPassword = await bcrypt.hash(new_password, 10);
+
+      await Admin.completeFirstLogin(req.user.id, {
+        username: username.trim(),
+        full_name: full_name.trim(),
+        email: email.trim(),
+        password: hashedPassword,
+      });
+
+      return res.status(200).json({
+        success: true,
+        message: "First login setup completed successfully",
+      });
+    } catch (error) {
+      console.error("COMPLETE FIRST LOGIN ERROR:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to complete first login",
+        error: error.message || String(error),
       });
     }
   }
 
   static async me(req, res) {
     try {
+      const admin = await Admin.findById(req.user.id);
+
       return res.status(200).json({
         success: true,
-        user: req.user,
+        user: admin,
       });
     } catch (error) {
       return res.status(500).json({
