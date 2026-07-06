@@ -1,87 +1,77 @@
-const pool = require("../config/db");
+const mongoose = require("mongoose");
 
-class ViolationType {
-  static async create(data) {
-    const [result] = await pool.query(
-      `INSERT INTO violation_types (
-        violation_code,
-        name,
-        group_name,
-        offense_level,
-        penalty_amount,
-        status
-      ) VALUES (?, ?, ?, ?, ?, ?)`,
-      [
-        data.violation_code,
-        data.name,
-        data.group_name || null,
-        data.offense_level || 1,
-        data.penalty_amount || 0,
-        data.status || "ACTIVE",
-      ]
-    );
+const violationTypeSchema = new mongoose.Schema(
+  {
+    violation_code: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+    },
 
-    return result;
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    group_name: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    offense_level: {
+      type: Number,
+      default: 1,
+      min: 1,
+    },
+
+    penalty_amount: {
+      type: Number,
+      default: 0,
+      min: 0,
+    },
+
+    status: {
+      type: String,
+      enum: ["ACTIVE", "INACTIVE"],
+      default: "ACTIVE",
+    },
+  },
+  {
+    timestamps: {
+      createdAt: "created_at",
+      updatedAt: "updated_at",
+    },
   }
+);
 
-  static async findAll() {
-    const [rows] = await pool.query(
-      `SELECT * FROM violation_types ORDER BY violation_code ASC`
-    );
+violationTypeSchema.set("toJSON", {
+  virtuals: true,
+  transform(doc, ret) {
+    delete ret.__v;
+    return ret;
+  },
+});
 
-    return rows;
-  }
+violationTypeSchema.statics.findAll = function () {
+  return this.find().sort({ violation_code: 1 });
+};
 
-  static async findById(id) {
-    const [rows] = await pool.query(
-      `SELECT * FROM violation_types WHERE id = ?`,
-      [id]
-    );
+violationTypeSchema.statics.findByCode = function (code) {
+  return this.findOne({
+    violation_code: String(code || "").trim(),
+  });
+};
 
-    return rows[0];
-  }
+violationTypeSchema.statics.softDelete = function (id) {
+  return this.updateOne(
+    { _id: id },
+    {
+      status: "INACTIVE",
+    }
+  );
+};
 
-  static async findByCode(code) {
-    const [rows] = await pool.query(
-      `SELECT * FROM violation_types WHERE violation_code = ?`,
-      [code]
-    );
-
-    return rows[0];
-  }
-
-  static async update(id, data) {
-    const [result] = await pool.query(
-      `UPDATE violation_types SET
-        violation_code = ?,
-        name = ?,
-        group_name = ?,
-        offense_level = ?,
-        penalty_amount = ?,
-        status = ?
-      WHERE id = ?`,
-      [
-        data.violation_code,
-        data.name,
-        data.group_name || null,
-        data.offense_level || 1,
-        data.penalty_amount || 0,
-        data.status || "ACTIVE",
-        id,
-      ]
-    );
-
-    return result;
-  }
-
-  static async softDelete(id) {
-    const [result] = await pool.query(
-      `UPDATE violation_types SET status = 'INACTIVE' WHERE id = ?`,
-      [id]
-    );
-
-    return result;
-  }
-}
-
-module.exports = ViolationType;
+module.exports = mongoose.model("ViolationType", violationTypeSchema);

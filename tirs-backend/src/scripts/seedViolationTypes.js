@@ -1,4 +1,5 @@
-const pool = require("../config/db");
+const connectDB = require("../config/db");
+const ViolationType = require("../models/ViolationType");
 
 const violationsMaster = [
   {
@@ -172,61 +173,35 @@ const violationsMaster = [
 ];
 
 async function seedViolationTypes() {
-  const connection = await pool.getConnection();
-
   try {
-    await connection.beginTransaction();
+    await connectDB();
 
-    const [existingRows] = await connection.query(
-      `SELECT COUNT(*) AS total FROM violation_types`
-    );
-
-    const existingTotal = Number(existingRows[0]?.total || 0);
+    const existingTotal = await ViolationType.countDocuments();
 
     if (existingTotal > 0) {
-      await connection.rollback();
-
-      console.log("ℹ️ Violation types table is not empty.");
-      console.log("ℹ️ Seed skipped to protect admin changes.");
-      console.log(`ℹ️ Existing records: ${existingTotal}`);
-
+      console.log("Violation types collection is not empty.");
+      console.log("Seed skipped to protect admin changes.");
+      console.log(`Existing records: ${existingTotal}`);
       return;
     }
 
-    for (const item of violationsMaster) {
-      await connection.query(
-        `
-        INSERT INTO violation_types (
-          violation_code,
-          name,
-          group_name,
-          offense_level,
-          penalty_amount,
-          status
-        )
-        VALUES (?, ?, ?, ?, ?, 'ACTIVE')
-        `,
-        [
-          item.code,
-          item.name,
-          item.group,
-          item.offenseLevel,
-          item.penalty,
-        ]
-      );
-    }
+    const payload = violationsMaster.map((item) => ({
+      violation_code: item.code,
+      name: item.name,
+      group_name: item.group,
+      offense_level: item.offenseLevel,
+      penalty_amount: item.penalty,
+      status: "ACTIVE",
+    }));
 
-    await connection.commit();
+    await ViolationType.insertMany(payload);
 
-    console.log("✅ Violation types seeded successfully.");
-    console.log(`✅ Total inserted: ${violationsMaster.length}`);
+    console.log("Violation types seeded successfully.");
+    console.log(`Total inserted: ${payload.length}`);
   } catch (err) {
-    await connection.rollback();
-
-    console.error("❌ Failed to seed violation types:");
+    console.error("Failed to seed violation types:");
     console.error(err.message);
   } finally {
-    connection.release();
     process.exit();
   }
 }

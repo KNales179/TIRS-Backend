@@ -11,8 +11,14 @@ exports.createViolationType = async (req, res, next) => {
       });
     }
 
-    const result = await ViolationType.create(req.body);
-    const created = await ViolationType.findById(result.insertId);
+    const created = await ViolationType.create({
+      violation_code: req.body.violation_code,
+      name: req.body.name,
+      group_name: req.body.group_name || null,
+      offense_level: Number(req.body.offense_level || 1),
+      penalty_amount: Number(req.body.penalty_amount || 0),
+      status: req.body.status || "ACTIVE",
+    });
 
     res.status(201).json({
       success: true,
@@ -70,16 +76,31 @@ exports.updateViolationType = async (req, res, next) => {
 
     const existingCode = await ViolationType.findByCode(req.body.violation_code);
 
-    if (existingCode && Number(existingCode.id) !== Number(req.params.id)) {
+    if (
+      existingCode &&
+      String(existingCode._id) !== String(req.params.id)
+    ) {
       return res.status(409).json({
         success: false,
         message: "Violation code already belongs to another violation type",
       });
     }
 
-    await ViolationType.update(req.params.id, req.body);
-
-    const updated = await ViolationType.findById(req.params.id);
+    const updated = await ViolationType.findByIdAndUpdate(
+      req.params.id,
+      {
+        violation_code: req.body.violation_code,
+        name: req.body.name,
+        group_name: req.body.group_name || null,
+        offense_level: Number(req.body.offense_level || 1),
+        penalty_amount: Number(req.body.penalty_amount || 0),
+        status: req.body.status || "ACTIVE",
+      },
+      {
+        new: true,
+        runValidators: true,
+      }
+    );
 
     res.status(200).json({
       success: true,
