@@ -1,26 +1,35 @@
-//controllers/driverController.js
+// controllers/driverController.js
+
+const mongoose = require("mongoose");
+
 const Driver = require("../models/Driver");
+const Vehicle = require("../models/Vehicle");
+const Franchise = require("../models/Franchise");
+
 const ApiResponse = require("../utils/apiResponse");
 const generateCode = require("../utils/generateCode");
 const AuditService = require("../services/auditService");
-const pool = require("../config/db");
-const Vehicle = require("../models/Vehicle");
-const Franchise = require("../models/Franchise");
+
+function sameId(a, b) {
+  return String(a || "") === String(b || "");
+}
 
 class DriverController {
   static async createDriver(req, res) {
     const driverCode = generateCode("DRV");
 
-    const result = await Driver.create({
+    const driver = await Driver.create({
       ...req.body,
       driver_code: driverCode,
+      classification: req.body.classification || "REGULAR",
+      status: req.body.status || "ACTIVE",
     });
 
     await AuditService.log({
       userId: req.user.id,
       action: "CREATE",
       module: "DRIVERS",
-      recordId: result.insertId,
+      recordId: driver._id,
       description: `Created driver ${driverCode}`,
       ipAddress: req.ip,
     });
@@ -29,7 +38,7 @@ class DriverController {
       res,
       "Driver created successfully",
       {
-        id: result.insertId,
+        id: String(driver._id),
         driver_code: driverCode,
       },
       201
@@ -37,7 +46,7 @@ class DriverController {
   }
 
   static async getDrivers(req, res) {
-    const drivers = await Driver.findAll();
+    const drivers = await Driver.findAllDetailed();
 
     return ApiResponse.success(
       res,
@@ -47,7 +56,7 @@ class DriverController {
   }
 
   static async getDriverById(req, res) {
-    const driver = await Driver.findById(req.params.id);
+    const driver = await Driver.findDetailedById(req.params.id);
 
     if (!driver) {
       return ApiResponse.error(res, "Driver not found", 404);
@@ -67,10 +76,15 @@ class DriverController {
       return ApiResponse.error(res, "Driver not found", 404);
     }
 
-    await Driver.update(req.params.id, {
-      ...driver,
-      ...req.body,
-    });
+    await Driver.findByIdAndUpdate(
+      req.params.id,
+      {
+        ...req.body,
+      },
+      {
+        runValidators: true,
+      }
+    );
 
     await AuditService.log({
       userId: req.user.id,
@@ -118,63 +132,69 @@ class DriverController {
       return ApiResponse.error(res, "Driver not found", 404);
     }
 
-    const connection = await pool.getConnection();
+    const session = await mongoose.startSession();
 
     try {
-      await connection.beginTransaction();
+      session.startTransaction();
 
-      let franchiseId = null;
+      let franchise = null;
 
       if (req.body.franchise_number) {
         const franchiseCode = generateCode("FRN");
 
-        const franchiseResult = await Franchise.create(
-          {
-            franchise_code: franchiseCode,
-            driver_id: req.params.id,
-            franchise_number: req.body.franchise_number,
-            franchise_type: req.body.franchise_type || "REGULAR",
-            toda_name: req.body.toda_name || null,
-            route_area: req.body.route_area || null,
-            registration_date: req.body.registration_date || null,
-            expiry_date: req.body.expiry_date || null,
-            status: "ACTIVE",
-          },
-          connection
+        const createdFranchises = await Franchise.create(
+          [
+            {
+              franchise_code: franchiseCode,
+              driver_id: driver._id,
+              franchise_number: req.body.franchise_number,
+              franchise_type: req.body.franchise_type || "REGULAR",
+              toda_name: req.body.toda_name || null,
+              route_area: req.body.route_area || null,
+              registration_date: req.body.registration_date || null,
+              expiry_date: req.body.expiry_date || null,
+              status: "ACTIVE",
+            },
+          ],
+          { session }
         );
 
-        franchiseId = franchiseResult.insertId;
+        franchise = createdFranchises[0];
       }
 
       const vehicleCode = generateCode("VEH");
 
-      const vehicleResult = await Vehicle.create(
-        {
-          vehicle_code: vehicleCode,
-          driver_id: req.params.id,
-          franchise_id: franchiseId,
-          plate_number: req.body.plate_number,
-          motor_number: req.body.motor_number,
-          chassis_number: req.body.chassis_number || null,
-          model_make: req.body.model_make,
-          color: req.body.color || null,
-          status: franchiseId ? "REGISTERED" : req.body.status || "UNREGISTERED",
-        },
-        connection
+      const createdVehicles = await Vehicle.create(
+        [
+          {
+            vehicle_code: vehicleCode,
+            driver_id: driver._id,
+            franchise_id: franchise?._id || null,
+            plate_number: req.body.plate_number,
+            motor_number: req.body.motor_number,
+            chassis_number: req.body.chassis_number || null,
+            model_make: req.body.model_make,
+            color: req.body.color || null,
+            status: franchise ? "REGISTERED" : req.body.status || "UNREGISTERED",
+          },
+        ],
+        { session }
       );
 
-      await connection.commit();
+      const vehicle = createdVehicles[0];
+
+      await session.commitTransaction();
 
       await AuditService.log({
         userId: req.user.id,
         action: "CREATE",
         module: "VEHICLES",
-        recordId: vehicleResult.insertId,
+        recordId: vehicle._id,
         description: `Added vehicle ${vehicleCode} to driver ${driver.driver_code}`,
         ipAddress: req.ip,
       });
 
-      const updatedDriver = await Driver.findById(req.params.id);
+      const updatedDriver = await Driver.findDetailedById(req.params.id);
 
       return ApiResponse.success(
         res,
@@ -183,10 +203,10 @@ class DriverController {
         201
       );
     } catch (error) {
-      await connection.rollback();
+      await session.abortTransaction();
       throw error;
     } finally {
-      connection.release();
+      session.endSession();
     }
   }
 
@@ -199,19 +219,24 @@ class DriverController {
 
     const vehicle = await Vehicle.findById(req.params.vehicleId);
 
-    if (!vehicle || Number(vehicle.driver_id) !== Number(req.params.driverId)) {
+    if (!vehicle || !sameId(vehicle.driver_id, req.params.driverId)) {
       return ApiResponse.error(res, "Vehicle not found for this driver", 404);
     }
 
-    await Vehicle.update(req.params.vehicleId, {
-      franchise_id: vehicle.franchise_id,
-      plate_number: req.body.plate_number ?? vehicle.plate_number,
-      motor_number: req.body.motor_number ?? vehicle.motor_number,
-      chassis_number: req.body.chassis_number ?? vehicle.chassis_number,
-      model_make: req.body.model_make ?? vehicle.model_make,
-      color: req.body.color ?? vehicle.color,
-      status: req.body.status ?? vehicle.status,
-    });
+    await Vehicle.findByIdAndUpdate(
+      req.params.vehicleId,
+      {
+        plate_number: req.body.plate_number ?? vehicle.plate_number,
+        motor_number: req.body.motor_number ?? vehicle.motor_number,
+        chassis_number: req.body.chassis_number ?? vehicle.chassis_number,
+        model_make: req.body.model_make ?? vehicle.model_make,
+        color: req.body.color ?? vehicle.color,
+        status: req.body.status ?? vehicle.status,
+      },
+      {
+        runValidators: true,
+      }
+    );
 
     await AuditService.log({
       userId: req.user.id,
@@ -222,7 +247,7 @@ class DriverController {
       ipAddress: req.ip,
     });
 
-    const updatedDriver = await Driver.findById(req.params.driverId);
+    const updatedDriver = await Driver.findDetailedById(req.params.driverId);
 
     return ApiResponse.success(
       res,
@@ -240,7 +265,7 @@ class DriverController {
 
     const vehicle = await Vehicle.findById(req.params.vehicleId);
 
-    if (!vehicle || Number(vehicle.driver_id) !== Number(req.params.driverId)) {
+    if (!vehicle || !sameId(vehicle.driver_id, req.params.driverId)) {
       return ApiResponse.error(res, "Vehicle not found for this driver", 404);
     }
 
@@ -248,54 +273,56 @@ class DriverController {
       return ApiResponse.error(res, "This vehicle already has a franchise", 400);
     }
 
-    const connection = await pool.getConnection();
+    const session = await mongoose.startSession();
 
     try {
-      await connection.beginTransaction();
+      session.startTransaction();
 
       const franchiseCode = generateCode("FRN");
 
-      const franchiseResult = await Franchise.create(
-        {
-          franchise_code: franchiseCode,
-          driver_id: req.params.driverId,
-          franchise_number: req.body.franchise_number,
-          franchise_type: req.body.franchise_type || "REGULAR",
-          toda_name: req.body.toda_name || null,
-          route_area: req.body.route_area || null,
-          registration_date: req.body.registration_date || null,
-          expiry_date: req.body.expiry_date || null,
-          status: "ACTIVE",
-        },
-        connection
+      const createdFranchises = await Franchise.create(
+        [
+          {
+            franchise_code: franchiseCode,
+            driver_id: driver._id,
+            franchise_number: req.body.franchise_number,
+            franchise_type: req.body.franchise_type || "REGULAR",
+            toda_name: req.body.toda_name || null,
+            route_area: req.body.route_area || null,
+            registration_date: req.body.registration_date || null,
+            expiry_date: req.body.expiry_date || null,
+            status: "ACTIVE",
+          },
+        ],
+        { session }
       );
 
-      await Vehicle.update(
+      const franchise = createdFranchises[0];
+
+      await Vehicle.findByIdAndUpdate(
         req.params.vehicleId,
         {
-          franchise_id: franchiseResult.insertId,
-          plate_number: vehicle.plate_number,
-          motor_number: vehicle.motor_number,
-          chassis_number: vehicle.chassis_number,
-          model_make: vehicle.model_make,
-          color: vehicle.color,
+          franchise_id: franchise._id,
           status: "REGISTERED",
         },
-        connection
+        {
+          session,
+          runValidators: true,
+        }
       );
 
-      await connection.commit();
+      await session.commitTransaction();
 
       await AuditService.log({
         userId: req.user.id,
         action: "CREATE",
         module: "FRANCHISES",
-        recordId: franchiseResult.insertId,
+        recordId: franchise._id,
         description: `Added franchise ${req.body.franchise_number} to vehicle ${vehicle.vehicle_code}`,
         ipAddress: req.ip,
       });
 
-      const updatedDriver = await Driver.findById(req.params.driverId);
+      const updatedDriver = await Driver.findDetailedById(req.params.driverId);
 
       return ApiResponse.success(
         res,
@@ -304,10 +331,10 @@ class DriverController {
         201
       );
     } catch (error) {
-      await connection.rollback();
+      await session.abortTransaction();
       throw error;
     } finally {
-      connection.release();
+      session.endSession();
     }
   }
 
@@ -320,19 +347,25 @@ class DriverController {
 
     const franchise = await Franchise.findById(req.params.franchiseId);
 
-    if (!franchise || Number(franchise.driver_id) !== Number(req.params.driverId)) {
+    if (!franchise || !sameId(franchise.driver_id, req.params.driverId)) {
       return ApiResponse.error(res, "Franchise not found for this driver", 404);
     }
 
-    await Franchise.update(req.params.franchiseId, {
-      franchise_number: req.body.franchise_number ?? franchise.franchise_number,
-      franchise_type: req.body.franchise_type ?? franchise.franchise_type,
-      toda_name: req.body.toda_name ?? franchise.toda_name,
-      route_area: req.body.route_area ?? franchise.route_area,
-      registration_date: req.body.registration_date ?? franchise.registration_date,
-      expiry_date: req.body.expiry_date ?? franchise.expiry_date,
-      status: req.body.status ?? franchise.status,
-    });
+    await Franchise.findByIdAndUpdate(
+      req.params.franchiseId,
+      {
+        franchise_number: req.body.franchise_number ?? franchise.franchise_number,
+        franchise_type: req.body.franchise_type ?? franchise.franchise_type,
+        toda_name: req.body.toda_name ?? franchise.toda_name,
+        route_area: req.body.route_area ?? franchise.route_area,
+        registration_date: req.body.registration_date ?? franchise.registration_date,
+        expiry_date: req.body.expiry_date ?? franchise.expiry_date,
+        status: req.body.status ?? franchise.status,
+      },
+      {
+        runValidators: true,
+      }
+    );
 
     await AuditService.log({
       userId: req.user.id,
@@ -343,7 +376,7 @@ class DriverController {
       ipAddress: req.ip,
     });
 
-    const updatedDriver = await Driver.findById(req.params.driverId);
+    const updatedDriver = await Driver.findDetailedById(req.params.driverId);
 
     return ApiResponse.success(
       res,

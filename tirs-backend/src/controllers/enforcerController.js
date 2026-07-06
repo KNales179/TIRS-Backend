@@ -1,4 +1,5 @@
-//controllers/enforcerController.js
+// controllers/enforcerController.js
+
 const Enforcer = require("../models/Enforcer");
 const ApiResponse = require("../utils/apiResponse");
 const generateCode = require("../utils/generateCode");
@@ -8,16 +9,17 @@ class EnforcerController {
   static async createEnforcer(req, res) {
     const enforcerCode = generateCode("ENF");
 
-    const result = await Enforcer.create({
+    const enforcer = await Enforcer.create({
       ...req.body,
       enforcer_code: enforcerCode,
+      status: req.body.status || "ACTIVE",
     });
 
     await AuditService.log({
       userId: req.user.id,
       action: "CREATE",
       module: "ENFORCERS",
-      recordId: result.insertId,
+      recordId: enforcer._id,
       description: `Created enforcer ${enforcerCode}`,
       ipAddress: req.ip,
     });
@@ -26,7 +28,7 @@ class EnforcerController {
       res,
       "Enforcer created successfully",
       {
-        id: result.insertId,
+        id: String(enforcer._id),
         enforcer_code: enforcerCode,
       },
       201
@@ -34,7 +36,7 @@ class EnforcerController {
   }
 
   static async getEnforcers(req, res) {
-    const enforcers = await Enforcer.findAll();
+    const enforcers = await Enforcer.findAllRecords();
 
     return ApiResponse.success(
       res,
@@ -44,7 +46,7 @@ class EnforcerController {
   }
 
   static async getEnforcerById(req, res) {
-    const enforcer = await Enforcer.findById(req.params.id);
+    const enforcer = await Enforcer.findRecordById(req.params.id);
 
     if (!enforcer) {
       return ApiResponse.error(res, "Enforcer not found", 404);
@@ -64,10 +66,15 @@ class EnforcerController {
       return ApiResponse.error(res, "Enforcer not found", 404);
     }
 
-    await Enforcer.update(req.params.id, {
-      ...enforcer,
-      ...req.body,
-    });
+    await Enforcer.findByIdAndUpdate(
+      req.params.id,
+      {
+        ...req.body,
+      },
+      {
+        runValidators: true,
+      }
+    );
 
     await AuditService.log({
       userId: req.user.id,

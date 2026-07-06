@@ -1,225 +1,256 @@
-const pool = require("../config/db");
+// models/Driver.js
 
-function mapDriverRow(row) {
+const mongoose = require("mongoose");
+const Vehicle = require("./Vehicle");
+const Franchise = require("./Franchise");
+
+function toId(value) {
+  return value ? String(value) : null;
+}
+
+function computeClassification(vehicles, franchiseMap) {
+  const franchises = vehicles
+    .map((vehicle) => franchiseMap.get(toId(vehicle.franchise_id)))
+    .filter(Boolean);
+
+  if (franchises.some((f) => f.franchise_type === "SPECIAL")) {
+    return "SPECIAL";
+  }
+
+  if (franchises.length > 0) {
+    return "REGULAR";
+  }
+
+  return "COLORUM";
+}
+
+function mapDriverBase(driverDoc, vehicles = [], franchiseMap = new Map()) {
+  const driver = driverDoc.toObject({ virtuals: true });
+
+  const computedClassification = computeClassification(vehicles, franchiseMap);
+
   return {
-    id: row.id,
-    driver_code: row.driver_code,
-    classification: row.computed_classification || row.classification,
+    id: toId(driver._id),
+    driver_code: driver.driver_code,
+    classification: computedClassification || driver.classification,
 
-    operator_name: row.operator_name,
+    operator_name: driver.operator_name,
 
-    first_name: row.first_name,
-    middle_name: row.middle_name,
-    last_name: row.last_name,
-    suffix: row.suffix,
+    first_name: driver.first_name,
+    middle_name: driver.middle_name,
+    last_name: driver.last_name,
+    suffix: driver.suffix,
 
-    birth_date: row.birth_date,
-    gender: row.gender,
+    birth_date: driver.birth_date,
+    gender: driver.gender,
 
-    contact_number: row.contact_number,
-    address: row.address,
+    contact_number: driver.contact_number,
+    address: driver.address,
 
-    license_number: row.license_number,
-    license_expiry: row.license_expiry,
+    license_number: driver.license_number,
+    license_expiry: driver.license_expiry,
 
-    photo_url: row.photo_url,
-    status: row.status,
+    photo_url: driver.photo_url,
+    status: driver.status,
 
-    created_at: row.created_at,
-    updated_at: row.updated_at,
+    created_at: driver.created_at,
+    updated_at: driver.updated_at,
   };
 }
 
-class Driver {
-  static async create(data) {
-    const [result] = await pool.query(
-      `INSERT INTO drivers (
-        driver_code,
-        classification,
-        operator_name,
-        first_name,
-        middle_name,
-        last_name,
-        suffix,
-        birth_date,
-        gender,
-        contact_number,
-        address,
-        license_number,
-        license_expiry,
-        photo_url,
-        status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        data.driver_code,
-        data.classification || "REGULAR",
-        data.operator_name || null,
-        data.first_name,
-        data.middle_name || null,
-        data.last_name,
-        data.suffix || null,
-        data.birth_date || null,
-        data.gender || null,
-        data.contact_number || null,
-        data.address || null,
-        data.license_number || null,
-        data.license_expiry || null,
-        data.photo_url || null,
-        data.status || "ACTIVE",
-      ]
-    );
+const driverSchema = new mongoose.Schema(
+  {
+    driver_code: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true,
+    },
 
-    return result;
+    classification: {
+      type: String,
+      enum: ["REGULAR", "SPECIAL", "COLORUM", "TEMPORARY"],
+      default: "REGULAR",
+    },
+
+    operator_name: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    first_name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    middle_name: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    last_name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    suffix: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    birth_date: {
+      type: Date,
+      default: null,
+    },
+
+    gender: {
+      type: String,
+      enum: ["Male", "Female", "Other", "male", "female", "other", null],
+      default: null,
+    },
+
+    contact_number: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    address: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    license_number: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    license_expiry: {
+      type: Date,
+      default: null,
+    },
+
+    photo_url: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    status: {
+      type: String,
+      enum: ["ACTIVE", "INACTIVE", "SUSPENDED"],
+      default: "ACTIVE",
+    },
+  },
+  {
+    timestamps: {
+      createdAt: "created_at",
+      updatedAt: "updated_at",
+    },
+  }
+);
+
+driverSchema.set("toJSON", {
+  virtuals: true,
+  transform(doc, ret) {
+    delete ret.__v;
+    return ret;
+  },
+});
+
+driverSchema.statics.findAllDetailed = async function () {
+  const drivers = await this.find({
+    status: { $ne: "INACTIVE" },
+  }).sort({ created_at: -1 });
+
+  const results = [];
+
+  for (const driver of drivers) {
+    const detailed = await this.findDetailedById(driver._id);
+    if (detailed) results.push(detailed);
   }
 
-  static async findAll() {
-    const [rows] = await pool.query(
-      `SELECT 
-        d.*,
-        CASE
-          WHEN SUM(f.franchise_type = 'SPECIAL') > 0 THEN 'SPECIAL'
-          WHEN COUNT(f.id) > 0 THEN 'REGULAR'
-          ELSE 'COLORUM'
-        END AS computed_classification
-      FROM drivers d
-      LEFT JOIN vehicles v ON v.driver_id = d.id
-      LEFT JOIN franchises f ON f.id = v.franchise_id
-      WHERE d.status != 'INACTIVE'
-      GROUP BY d.id
-      ORDER BY d.created_at DESC`
-    );
+  return results;
+};
 
-    const drivers = [];
+driverSchema.statics.findDetailedById = async function (id) {
+  const driverDoc = await this.findById(id);
 
-    for (const row of rows) {
-      const fullDriver = await Driver.findById(row.id);
-      if (fullDriver) drivers.push(fullDriver);
+  if (!driverDoc) return null;
+
+  const vehicles = await Vehicle.find({
+    driver_id: driverDoc._id,
+  }).sort({ created_at: 1 });
+
+  const franchiseIds = vehicles
+    .map((vehicle) => vehicle.franchise_id)
+    .filter(Boolean);
+
+  const franchises = await Franchise.find({
+    _id: { $in: franchiseIds },
+  });
+
+  const franchiseMap = new Map(
+    franchises.map((franchise) => [toId(franchise._id), franchise])
+  );
+
+  const driver = mapDriverBase(driverDoc, vehicles, franchiseMap);
+
+  driver.vehicles = vehicles.map((vehicle) => ({
+    id: toId(vehicle._id),
+    vehicle_code: vehicle.vehicle_code,
+    driver_id: toId(vehicle.driver_id),
+    franchise_id: toId(vehicle.franchise_id),
+
+    plateNo: vehicle.plate_number,
+    motor: vehicle.motor_number,
+    engine: vehicle.motor_number,
+    chassis: vehicle.chassis_number,
+    modelMake: vehicle.model_make,
+    color: vehicle.color,
+    status: vehicle.status,
+
+    violations: [],
+  }));
+
+  driver.franchises = vehicles
+    .filter((vehicle) => vehicle.franchise_id)
+    .map((vehicle) => {
+      const franchise = franchiseMap.get(toId(vehicle.franchise_id));
+
+      if (!franchise) return null;
+
+      return {
+        id: toId(franchise._id),
+        vehicle_id: toId(vehicle._id),
+        number: franchise.franchise_number,
+        franchise_type: franchise.franchise_type,
+        toda_name: franchise.toda_name,
+        route_area: franchise.route_area,
+        registration_date: franchise.registration_date,
+        expiry_date: franchise.expiry_date,
+        status: franchise.status,
+      };
+    })
+    .filter(Boolean);
+
+  return driver;
+};
+
+driverSchema.statics.softDelete = function (id) {
+  return this.updateOne(
+    { _id: id },
+    {
+      status: "INACTIVE",
     }
+  );
+};
 
-    return drivers;
-  }
-
-  static async findById(id) {
-    const [driverRows] = await pool.query(
-      `SELECT 
-        d.*,
-        CASE
-          WHEN SUM(f.franchise_type = 'SPECIAL') > 0 THEN 'SPECIAL'
-          WHEN COUNT(f.id) > 0 THEN 'REGULAR'
-          ELSE 'COLORUM'
-        END AS computed_classification
-      FROM drivers d
-      LEFT JOIN vehicles v ON v.driver_id = d.id
-      LEFT JOIN franchises f ON f.id = v.franchise_id
-      WHERE d.id = ?
-      GROUP BY d.id`,
-      [id]
-    );
-
-    if (!driverRows[0]) return null;
-
-    const driver = mapDriverRow(driverRows[0]);
-
-    const [vehicleRows] = await pool.query(
-      `SELECT 
-        v.*,
-        f.id AS franchise_id,
-        f.franchise_number,
-        f.franchise_type,
-        f.toda_name,
-        f.route_area,
-        f.registration_date,
-        f.expiry_date,
-        f.status AS franchise_status
-      FROM vehicles v
-      LEFT JOIN franchises f ON f.id = v.franchise_id
-      WHERE v.driver_id = ?
-      ORDER BY v.created_at ASC`,
-      [id]
-    );
-
-    driver.vehicles = vehicleRows.map((v) => ({
-      id: v.id,
-      vehicle_code: v.vehicle_code,
-      driver_id: v.driver_id,
-      franchise_id: v.franchise_id,
-
-      plateNo: v.plate_number,
-      motor: v.motor_number,
-      engine: v.motor_number,
-      chassis: v.chassis_number,
-      modelMake: v.model_make,
-      color: v.color,
-      status: v.status,
-
-      violations: [],
-    }));
-
-    driver.franchises = vehicleRows
-      .filter((v) => v.franchise_id)
-      .map((v) => ({
-        id: v.franchise_id,
-        vehicle_id: v.id,
-        number: v.franchise_number,
-        franchise_type: v.franchise_type,
-        toda_name: v.toda_name,
-        route_area: v.route_area,
-        registration_date: v.registration_date,
-        expiry_date: v.expiry_date,
-        status: v.franchise_status,
-      }));
-
-    return driver;
-  }
-
-  static async update(id, data) {
-    const [result] = await pool.query(
-      `UPDATE drivers SET
-        classification = ?,
-        operator_name = ?,
-        first_name = ?,
-        middle_name = ?,
-        last_name = ?,
-        suffix = ?,
-        birth_date = ?,
-        gender = ?,
-        contact_number = ?,
-        address = ?,
-        license_number = ?,
-        license_expiry = ?,
-        photo_url = ?,
-        status = ?
-      WHERE id = ?`,
-      [
-        data.classification,
-        data.operator_name || null,
-        data.first_name,
-        data.middle_name || null,
-        data.last_name,
-        data.suffix || null,
-        data.birth_date || null,
-        data.gender || null,
-        data.contact_number || null,
-        data.address || null,
-        data.license_number || null,
-        data.license_expiry || null,
-        data.photo_url || null,
-        data.status || "ACTIVE",
-        id,
-      ]
-    );
-
-    return result;
-  }
-
-  static async softDelete(id) {
-    const [result] = await pool.query(
-      `UPDATE drivers SET status = 'INACTIVE' WHERE id = ?`,
-      [id]
-    );
-
-    return result;
-  }
-}
-
-module.exports = Driver;
+module.exports = mongoose.model("Driver", driverSchema, "drivers");

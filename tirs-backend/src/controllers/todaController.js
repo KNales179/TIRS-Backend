@@ -1,23 +1,25 @@
-const pool = require("../config/db");
+// controllers/todaController.js
+
+const mongoose = require("mongoose");
+
 const Toda = require("../models/Toda");
 const TodaOfficer = require("../models/TodaOfficer");
 const TodaMember = require("../models/TodaMember");
-const AuditLog = require("../models/AuditLog");
+const AuditService = require("../services/auditService");
+const generateCode = require("../utils/generateCode");
 
 function getAdminId(req) {
   return req.user?.id || req.admin?.id || req.userId || null;
 }
 
-function generateTodaCode(id) {
-  return `TODA-${String(id).padStart(5, "0")}`;
-}
-
 async function attachTodaDetails(toda) {
   if (!toda) return null;
 
+  const todaId = toda.id || toda._id;
+
   const [officers, members] = await Promise.all([
-    TodaOfficer.findByTodaId(toda.id),
-    TodaMember.findByTodaId(toda.id),
+    TodaOfficer.findByTodaId(todaId),
+    TodaMember.findByTodaId(todaId),
   ]);
 
   return {
@@ -28,80 +30,73 @@ async function attachTodaDetails(toda) {
 }
 
 exports.createToda = async (req, res, next) => {
-  const connection = await pool.getConnection();
+  const session = await mongoose.startSession();
 
   try {
-    await connection.beginTransaction();
+    session.startTransaction();
 
     const adminId = getAdminId(req);
+    const todaCode = generateCode("TODA");
 
-    const result = await Toda.create(
-      {
-        toda_code: null,
-        name: req.body.name,
-        barangay: req.body.barangay,
-        status: req.body.status || "ACTIVE",
-        created_by_admin_id: adminId,
-      },
-      connection
+    const createdTodas = await Toda.create(
+      [
+        {
+          toda_code: todaCode,
+          name: req.body.name,
+          barangay: req.body.barangay,
+          status: req.body.status || "ACTIVE",
+          created_by_admin_id: adminId,
+        },
+      ],
+      { session }
     );
 
-    const todaId = result.insertId;
-    const todaCode = generateTodaCode(todaId);
-
-    await connection.query(
-      `UPDATE todas SET toda_code = ? WHERE id = ?`,
-      [todaCode, todaId]
-    );
-
+    const toda = createdTodas[0];
     const officers = req.body.officers || [];
     const members = req.body.members || [];
 
-    for (const officer of officers) {
-      if (!officer.full_name) continue;
+    const officerDocs = officers
+      .filter((officer) => officer.full_name)
+      .map((officer) => ({
+        toda_id: toda._id,
+        position: officer.position || "OTHER",
+        full_name: officer.full_name,
+        contact_number: officer.contact_number || null,
+        address: officer.address || null,
+        status: officer.status || "ACTIVE",
+      }));
 
-      await TodaOfficer.create(
-        {
-          toda_id: todaId,
-          position: officer.position,
-          full_name: officer.full_name,
-          contact_number: officer.contact_number || null,
-          address: officer.address || null,
-          status: officer.status || "ACTIVE",
-        },
-        connection
-      );
+    if (officerDocs.length > 0) {
+      await TodaOfficer.insertMany(officerDocs, { session });
     }
 
-    for (const member of members) {
-      if (!member.full_name) continue;
+    const memberDocs = members
+      .filter((member) => member.full_name)
+      .map((member) => ({
+        toda_id: toda._id,
+        full_name: member.full_name,
+        contact_number: member.contact_number || null,
+        address: member.address || null,
+        driver_id: member.driver_id || null,
+        status: member.status || "ACTIVE",
+      }));
 
-      await TodaMember.create(
-        {
-          toda_id: todaId,
-          full_name: member.full_name,
-          contact_number: member.contact_number || null,
-          address: member.address || null,
-          driver_id: member.driver_id || null,
-          status: member.status || "ACTIVE",
-        },
-        connection
-      );
+    if (memberDocs.length > 0) {
+      await TodaMember.insertMany(memberDocs, { session });
     }
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "SETTINGS",
-        action_type: "CREATE_TODA",
-        description: `Created TODA ${req.body.name} under ${req.body.barangay}`,
-      },
-      connection
-    );
+    await session.commitTransaction();
 
-    await connection.commit();
+    await AuditService.log({
+      userId: adminId,
+      action: "CREATE_TODA",
+      module: "SETTINGS",
+      recordId: toda._id,
+      description: `Created TODA ${req.body.name} under ${req.body.barangay}`,
+      ipAddress: req.ip,
+    });
 
-    const created = await attachTodaDetails(await Toda.findById(todaId));
+    const created = await attachTodaDetails(await Toda.findRecordById(toda._id));
 
     res.status(201).json({
       success: true,
@@ -109,16 +104,16 @@ exports.createToda = async (req, res, next) => {
       data: created,
     });
   } catch (err) {
-    await connection.rollback();
+    await session.abortTransaction();
     next(err);
   } finally {
-    connection.release();
+    session.endSession();
   }
 };
 
 exports.getAllTodas = async (req, res, next) => {
   try {
-    const todas = await Toda.findAll();
+    const todas = await Toda.findAllRecords();
 
     const withDetails = await Promise.all(
       todas.map((toda) => attachTodaDetails(toda))
@@ -135,7 +130,7 @@ exports.getAllTodas = async (req, res, next) => {
 
 exports.getTodaById = async (req, res, next) => {
   try {
-    const toda = await Toda.findById(req.params.id);
+    const toda = await Toda.findRecordById(req.params.id);
 
     if (!toda) {
       return res.status(404).json({
@@ -154,16 +149,16 @@ exports.getTodaById = async (req, res, next) => {
 };
 
 exports.updateToda = async (req, res, next) => {
-  const connection = await pool.getConnection();
+  const session = await mongoose.startSession();
 
   try {
-    await connection.beginTransaction();
+    session.startTransaction();
 
     const adminId = getAdminId(req);
     const existing = await Toda.findById(req.params.id);
 
     if (!existing) {
-      await connection.rollback();
+      await session.abortTransaction();
 
       return res.status(404).json({
         success: false,
@@ -171,69 +166,69 @@ exports.updateToda = async (req, res, next) => {
       });
     }
 
-    await Toda.update(
+    await Toda.findByIdAndUpdate(
       req.params.id,
       {
         name: req.body.name,
         barangay: req.body.barangay,
         status: req.body.status || existing.status || "ACTIVE",
       },
-      connection
+      {
+        session,
+        runValidators: true,
+      }
     );
 
     if (Array.isArray(req.body.officers)) {
-      await TodaOfficer.deleteByTodaId(req.params.id, connection);
+      await TodaOfficer.deleteByTodaId(req.params.id, { session });
 
-      for (const officer of req.body.officers) {
-        if (!officer.full_name) continue;
+      const officerDocs = req.body.officers
+        .filter((officer) => officer.full_name)
+        .map((officer) => ({
+          toda_id: req.params.id,
+          position: officer.position || "OTHER",
+          full_name: officer.full_name,
+          contact_number: officer.contact_number || null,
+          address: officer.address || null,
+          status: officer.status || "ACTIVE",
+        }));
 
-        await TodaOfficer.create(
-          {
-            toda_id: req.params.id,
-            position: officer.position,
-            full_name: officer.full_name,
-            contact_number: officer.contact_number || null,
-            address: officer.address || null,
-            status: officer.status || "ACTIVE",
-          },
-          connection
-        );
+      if (officerDocs.length > 0) {
+        await TodaOfficer.insertMany(officerDocs, { session });
       }
     }
 
     if (Array.isArray(req.body.members)) {
-      await TodaMember.deleteByTodaId(req.params.id, connection);
+      await TodaMember.deleteByTodaId(req.params.id, { session });
 
-      for (const member of req.body.members) {
-        if (!member.full_name) continue;
+      const memberDocs = req.body.members
+        .filter((member) => member.full_name)
+        .map((member) => ({
+          toda_id: req.params.id,
+          full_name: member.full_name,
+          contact_number: member.contact_number || null,
+          address: member.address || null,
+          driver_id: member.driver_id || null,
+          status: member.status || "ACTIVE",
+        }));
 
-        await TodaMember.create(
-          {
-            toda_id: req.params.id,
-            full_name: member.full_name,
-            contact_number: member.contact_number || null,
-            address: member.address || null,
-            driver_id: member.driver_id || null,
-            status: member.status || "ACTIVE",
-          },
-          connection
-        );
+      if (memberDocs.length > 0) {
+        await TodaMember.insertMany(memberDocs, { session });
       }
     }
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "SETTINGS",
-        action_type: "UPDATE_TODA",
-        description: `Updated TODA ${req.body.name}`,
-      },
-      connection
-    );
+    await session.commitTransaction();
 
-    await connection.commit();
+    await AuditService.log({
+      userId: adminId,
+      action: "UPDATE_TODA",
+      module: "SETTINGS",
+      recordId: req.params.id,
+      description: `Updated TODA ${req.body.name}`,
+      ipAddress: req.ip,
+    });
 
-    const updated = await attachTodaDetails(await Toda.findById(req.params.id));
+    const updated = await attachTodaDetails(await Toda.findRecordById(req.params.id));
 
     res.status(200).json({
       success: true,
@@ -241,144 +236,107 @@ exports.updateToda = async (req, res, next) => {
       data: updated,
     });
   } catch (err) {
-    await connection.rollback();
+    await session.abortTransaction();
     next(err);
   } finally {
-    connection.release();
+    session.endSession();
   }
 };
 
 exports.deleteToda = async (req, res, next) => {
-  const connection = await pool.getConnection();
-
   try {
-    await connection.beginTransaction();
-
     const adminId = getAdminId(req);
     const existing = await Toda.findById(req.params.id);
 
     if (!existing) {
-      await connection.rollback();
-
       return res.status(404).json({
         success: false,
         message: "TODA not found",
       });
     }
 
-    await Toda.softDelete(req.params.id, connection);
+    await Toda.softDelete(req.params.id);
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "SETTINGS",
-        action_type: "DELETE_TODA",
-        description: `Marked TODA ${existing.name} as inactive`,
-      },
-      connection
-    );
-
-    await connection.commit();
+    await AuditService.log({
+      userId: adminId,
+      action: "DELETE_TODA",
+      module: "SETTINGS",
+      recordId: req.params.id,
+      description: `Marked TODA ${existing.name} as inactive`,
+      ipAddress: req.ip,
+    });
 
     res.status(200).json({
       success: true,
       message: "TODA marked as inactive",
     });
   } catch (err) {
-    await connection.rollback();
     next(err);
-  } finally {
-    connection.release();
   }
 };
 
 exports.addTodaMember = async (req, res, next) => {
-  const connection = await pool.getConnection();
-
   try {
-    await connection.beginTransaction();
-
     const adminId = getAdminId(req);
     const toda = await Toda.findById(req.params.id);
 
     if (!toda) {
-      await connection.rollback();
-
       return res.status(404).json({
         success: false,
         message: "TODA not found",
       });
     }
 
-    const result = await TodaMember.create(
-      {
-        toda_id: req.params.id,
-        full_name: req.body.full_name,
-        contact_number: req.body.contact_number || null,
-        address: req.body.address || null,
-        driver_id: req.body.driver_id || null,
-        status: req.body.status || "ACTIVE",
-      },
-      connection
-    );
+    const member = await TodaMember.create({
+      toda_id: req.params.id,
+      full_name: req.body.full_name,
+      contact_number: req.body.contact_number || null,
+      address: req.body.address || null,
+      driver_id: req.body.driver_id || null,
+      status: req.body.status || "ACTIVE",
+    });
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "SETTINGS",
-        action_type: "ADD_TODA_MEMBER",
-        description: `Added TODA member ${req.body.full_name} to ${toda.name}`,
-      },
-      connection
-    );
-
-    await connection.commit();
+    await AuditService.log({
+      userId: adminId,
+      action: "ADD_TODA_MEMBER",
+      module: "SETTINGS",
+      recordId: member._id,
+      description: `Added TODA member ${req.body.full_name} to ${toda.name}`,
+      ipAddress: req.ip,
+    });
 
     res.status(201).json({
       success: true,
       message: "TODA member added successfully",
       data: {
-        id: result.insertId,
+        id: String(member._id),
       },
     });
   } catch (err) {
-    await connection.rollback();
     next(err);
-  } finally {
-    connection.release();
   }
 };
 
 exports.deleteTodaMember = async (req, res, next) => {
-  const connection = await pool.getConnection();
-
   try {
-    await connection.beginTransaction();
-
     const adminId = getAdminId(req);
 
-    await TodaMember.softDelete(req.params.memberId, connection);
+    await TodaMember.softDelete(req.params.memberId);
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "SETTINGS",
-        action_type: "DELETE_TODA_MEMBER",
-        description: `Marked TODA member ID ${req.params.memberId} as inactive`,
-      },
-      connection
-    );
-
-    await connection.commit();
+    await AuditService.log({
+      userId: adminId,
+      action: "DELETE_TODA_MEMBER",
+      module: "SETTINGS",
+      recordId: req.params.memberId,
+      description: `Marked TODA member ID ${req.params.memberId} as inactive`,
+      ipAddress: req.ip,
+    });
 
     res.status(200).json({
       success: true,
       message: "TODA member marked as inactive",
     });
   } catch (err) {
-    await connection.rollback();
     next(err);
-  } finally {
-    connection.release();
   }
 };

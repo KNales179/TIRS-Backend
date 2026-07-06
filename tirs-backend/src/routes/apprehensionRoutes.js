@@ -9,17 +9,31 @@ const ApprehensionController = require("../controllers/apprehensionController");
 const userAuth = require("../middleware/userAuth");
 const roleAuth = require("../middleware/roleAuth");
 const asyncHandler = require("../middleware/asyncHandler");
+const validateRequest = require("../middleware/validateRequest");
 
-// Create apprehension
-// STAFF, ADMIN, and SUPER_ADMIN can encode apprehensions
+const {
+  createApprehensionValidator,
+  updateApprehensionValidator,
+  apprehensionIdValidator,
+  driverApprehensionsValidator,
+  enforcerApprehensionsValidator,
+  startProcessingValidator,
+  recordPaymentValidator,
+  settleApprehensionValidator,
+  impoundVehicleValidator,
+  cancelApprehensionValidator,
+  disputeApprehensionValidator,
+} = require("../validators/apprehensionValidator");
+
 router.post(
   "/",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN", "STAFF"),
+  createApprehensionValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.createApprehension)
 );
 
-// View all apprehensions
 router.get(
   "/",
   userAuth,
@@ -27,86 +41,94 @@ router.get(
   asyncHandler(ApprehensionController.getApprehensions)
 );
 
-// Start processing apprehension
 router.put(
   "/:id/start-processing",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN", "STAFF"),
+  startProcessingValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.startProcessingApprehension)
 );
 
-// Save edit apprehension
 router.put(
   "/:id",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN", "STAFF"),
+  updateApprehensionValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.updateApprehension)
 );
 
-// Record payment
 router.post(
   "/:id/payment",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN", "STAFF"),
+  recordPaymentValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.recordPayment)
 );
 
-// Settle/release apprehension
 router.put(
   "/:id/settle",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN", "STAFF"),
+  settleApprehensionValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.settleApprehension)
 );
 
-// Mark vehicle as impounded
 router.put(
   "/:id/impound",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN", "STAFF"),
+  impoundVehicleValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.impoundVehicle)
 );
 
-
-// View apprehensions connected to one driver
 router.get(
   "/driver/:driverId",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN", "STAFF", "VIEWER"),
+  driverApprehensionsValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.getApprehensionsByDriver)
 );
 
-// View apprehensions connected to one enforcer
 router.get(
   "/enforcer/:enforcerId",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN", "STAFF", "VIEWER"),
+  enforcerApprehensionsValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.getApprehensionsByEnforcer)
 );
 
-// Cancel apprehension
 router.put(
   "/:id/cancel",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN"),
+  cancelApprehensionValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.cancelApprehension)
 );
 
-// Dispute apprehension
 router.put(
   "/:id/dispute",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN", "STAFF"),
+  disputeApprehensionValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.disputeApprehension)
 );
 
-// View one apprehension
 router.get(
   "/:id",
   userAuth,
   roleAuth("SUPER_ADMIN", "ADMIN", "STAFF", "VIEWER"),
+  apprehensionIdValidator,
+  validateRequest,
   asyncHandler(ApprehensionController.getApprehensionById)
 );
-
 
 module.exports = router;

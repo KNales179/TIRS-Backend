@@ -1,37 +1,78 @@
-const pool = require("../config/db");
+// models/SystemSetting.js
 
-class SystemSetting {
-  static async findByKey(key) {
-    const [rows] = await pool.query(
-      `SELECT * FROM system_settings WHERE setting_key = ?`,
-      [key]
-    );
+const mongoose = require("mongoose");
 
-    return rows[0];
+const systemSettingSchema = new mongoose.Schema(
+  {
+    setting_key: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+    },
+
+    setting_value: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    description: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    updated_by_admin_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Admin",
+      default: null,
+    },
+  },
+  {
+    timestamps: {
+      createdAt: "created_at",
+      updatedAt: "updated_at",
+    },
   }
+);
 
-  static async upsert(data, connection = pool) {
-    const [result] = await connection.query(
-      `INSERT INTO system_settings (
-        setting_key,
-        setting_value,
-        description,
-        updated_by_admin_id
-      ) VALUES (?, ?, ?, ?)
-      ON DUPLICATE KEY UPDATE
-        setting_value = VALUES(setting_value),
-        description = VALUES(description),
-        updated_by_admin_id = VALUES(updated_by_admin_id)`,
-      [
-        data.setting_key,
-        data.setting_value,
-        data.description || null,
-        data.updated_by_admin_id || null,
-      ]
-    );
+systemSettingSchema.set("toJSON", {
+  virtuals: true,
+  transform(doc, ret) {
+    ret.id = String(ret._id);
+    delete ret.__v;
+    return ret;
+  },
+});
 
-    return result;
-  }
-}
+systemSettingSchema.statics.findByKey = function (key) {
+  return this.findOne({
+    setting_key: key,
+  });
+};
 
-module.exports = SystemSetting;
+systemSettingSchema.statics.upsert = function (data) {
+  return this.findOneAndUpdate(
+    {
+      setting_key: data.setting_key,
+    },
+    {
+      setting_key: data.setting_key,
+      setting_value: data.setting_value,
+      description: data.description || null,
+      updated_by_admin_id: data.updated_by_admin_id || null,
+    },
+    {
+      upsert: true,
+      new: true,
+      runValidators: true,
+    }
+  );
+};
+
+module.exports = mongoose.model(
+  "SystemSetting",
+  systemSettingSchema,
+  "system_settings"
+);

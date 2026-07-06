@@ -1,32 +1,48 @@
-const pool = require("../config/db");
+// controllers/apprehensionController.js
+
+const mongoose = require("mongoose");
 
 const Apprehension = require("../models/Apprehension");
 const ApprehensionViolation = require("../models/ApprehensionViolation");
 const ApprehensionEnforcer = require("../models/ApprehensionEnforcer");
-const AuditLog = require("../models/AuditLog");
 const ApprehensionAssignment = require("../models/ApprehensionAssignment");
 const Transaction = require("../models/Transaction");
+const Vehicle = require("../models/Vehicle");
 
+const AuditService = require("../services/auditService");
 const generateCode = require("../utils/generateCode");
 
-async function updateVehicleStatus(connection, vehicleId, status) {
+function getAdminId(req) {
+  return req.user?.id || req.user?.admin_id || req.admin?.id || req.userId || null;
+}
+
+function cleanId(value) {
+  return value ? String(value) : null;
+}
+
+function sameId(a, b) {
+  return String(a || "") === String(b || "");
+}
+
+async function updateVehicleStatus(vehicleId, status, options = {}) {
   if (!vehicleId) return;
 
-  await connection.query(
-    `UPDATE vehicles SET status = ? WHERE id = ?`,
-    [status, vehicleId]
+  await Vehicle.findByIdAndUpdate(
+    vehicleId,
+    { status },
+    {
+      session: options.session,
+      runValidators: true,
+    }
   );
 }
 
-async function validateDriverVehicle(connection, driverId, vehicleId) {
+async function validateDriverVehicle(driverId, vehicleId) {
   if (!driverId || !vehicleId) return;
 
-  const [rows] = await connection.query(
-    `SELECT id FROM vehicles WHERE id = ? AND driver_id = ?`,
-    [vehicleId, driverId]
-  );
+  const vehicle = await Vehicle.findById(vehicleId);
 
-  if (rows.length === 0) {
+  if (!vehicle || !sameId(vehicle.driver_id, driverId)) {
     throw new Error("Selected vehicle does not belong to the selected driver");
   }
 }
@@ -47,11 +63,32 @@ function validateViolator(data) {
   }
 }
 
+async function hydrateApprehension(apprehensionId) {
+  const apprehension = await Apprehension.findRecordById(apprehensionId);
+
+  if (!apprehension) return null;
+
+  const [violations, enforcers, processors, transactions] = await Promise.all([
+    ApprehensionViolation.findByApprehensionId(apprehensionId),
+    ApprehensionEnforcer.findByApprehensionId(apprehensionId),
+    ApprehensionAssignment.findByApprehensionId(apprehensionId),
+    Transaction.findByApprehensionId(apprehensionId),
+  ]);
+
+  return {
+    ...apprehension,
+    violations,
+    enforcers,
+    processors,
+    transactions,
+  };
+}
+
 exports.createApprehension = async (req, res, next) => {
-  const connection = await pool.getConnection();
+  const session = await mongoose.startSession();
 
   try {
-    await connection.beginTransaction();
+    session.startTransaction();
 
     const {
       driver_id,
@@ -75,46 +112,51 @@ exports.createApprehension = async (req, res, next) => {
       throw new Error("Apprehension date is required");
     }
 
-    await validateDriverVehicle(connection, driver_id, vehicle_id);
+    await validateDriverVehicle(driver_id, vehicle_id);
 
     const apprehensionCode = generateCode("APP");
     const ticketNumber = generateCode("TICKET");
+    const createdByAdminId = getAdminId(req);
 
-    const createdByAdminId = req.user?.id || req.user?.admin_id || null;
+    const finalViolatorType = violator_type || "REGISTERED_DRIVER";
+    const isUnregistered = finalViolatorType === "UNREGISTERED_PERSON";
 
-    const createResult = await Apprehension.create(
-      {
-        apprehension_code: apprehensionCode,
-        ticket_number: ticketNumber,
+    const createdRows = await Apprehension.create(
+      [
+        {
+          apprehension_code: apprehensionCode,
+          ticket_number: ticketNumber,
 
-        driver_id,
-        vehicle_id,
+          driver_id: isUnregistered ? null : cleanId(driver_id),
+          vehicle_id: isUnregistered ? null : cleanId(vehicle_id),
 
-        unregistered_name,
-        unregistered_contact,
-        unregistered_address,
+          unregistered_name: isUnregistered ? unregistered_name : null,
+          unregistered_contact: isUnregistered ? unregistered_contact : null,
+          unregistered_address: isUnregistered ? unregistered_address : null,
 
-        apprehension_date,
-        location,
-        violator_type: violator_type || "REGISTERED_DRIVER",
+          apprehension_date,
+          location,
+          violator_type: finalViolatorType,
 
-        total_penalty: 0,
-        commission_rate: commission_rate || 0,
-        status: status || "NEW",
-        remarks,
+          total_penalty: 0,
+          commission_rate: commission_rate || 0,
+          status: status || "NEW",
+          remarks,
 
-        created_by_admin_id: createdByAdminId,
-      },
-      connection
+          created_by_admin_id: createdByAdminId,
+        },
+      ],
+      { session }
     );
 
-    const apprehensionId = createResult.insertId;
+    const apprehension = createdRows[0];
+    const apprehensionId = apprehension._id;
 
     const violationResult =
       await ApprehensionViolation.createManyFromViolationTypeIds(
         apprehensionId,
         violation_type_ids,
-        connection
+        { session }
       );
 
     const totalPenalty = Number(violationResult.totalPenalty || 0);
@@ -125,7 +167,7 @@ exports.createApprehension = async (req, res, next) => {
       apprehensionId,
       enforcer_ids,
       totalCommission,
-      connection
+      { session }
     );
 
     await Apprehension.updateTotals(
@@ -134,81 +176,46 @@ exports.createApprehension = async (req, res, next) => {
         total_penalty: totalPenalty,
         commission_rate: rate,
       },
-      connection
+      { session }
     );
 
-    await AuditLog.create(
-      {
-        admin_id: createdByAdminId,
-        module_name: "APPREHENSION",
-        action_type: "CREATE",
-        description: `Created apprehension ${ticketNumber}`,
-      },
-      connection
-    );
+    await session.commitTransaction();
 
-    await connection.commit();
+    await AuditService.log({
+      userId: createdByAdminId,
+      action: "CREATE",
+      module: "APPREHENSION",
+      recordId: apprehensionId,
+      description: `Created apprehension ${ticketNumber}`,
+      ipAddress: req.ip,
+    });
 
-    const created = await Apprehension.findById(apprehensionId);
-    const violations = await ApprehensionViolation.findByApprehensionId(
-      apprehensionId
-    );
-    const enforcers = await ApprehensionEnforcer.findByApprehensionId(
-      apprehensionId
-    );
+    const created = await hydrateApprehension(apprehensionId);
 
     res.status(201).json({
       success: true,
       message: "Apprehension created successfully",
-      data: {
-        ...created,
-        violations,
-        enforcers,
-      },
+      data: created,
     });
   } catch (err) {
-    await connection.rollback();
+    await session.abortTransaction();
     next(err);
   } finally {
-    connection.release();
+    session.endSession();
   }
 };
 
 exports.getApprehensions = async (req, res, next) => {
   try {
-    const apprehensions = await Apprehension.findAll();
+    const apprehensions = await Apprehension.findAllRecords();
 
     const enrichedApprehensions = await Promise.all(
-      apprehensions.map(async (apprehension) => {
-        const violations = await ApprehensionViolation.findByApprehensionId(
-          apprehension.id
-        );
-
-        const enforcers = await ApprehensionEnforcer.findByApprehensionId(
-          apprehension.id
-        );
-
-        const processors = await ApprehensionAssignment.findByApprehensionId(
-          apprehension.id
-        );
-
-        const transactions = await Transaction.findByApprehensionId(
-          apprehension.id
-        );
-
-        return {
-          ...apprehension,
-          violations,
-          enforcers,
-          processors,
-          transactions,
-        };
-      })
+      apprehensions.map((apprehension) => hydrateApprehension(apprehension.id))
     );
 
     res.status(200).json({
       success: true,
-      data: enrichedApprehensions,
+      data: enrichedApprehensions.filter(Boolean),
     });
   } catch (err) {
     next(err);
@@ -217,7 +224,7 @@ exports.getApprehensions = async (req, res, next) => {
 
 exports.getApprehensionById = async (req, res, next) => {
   try {
-    const apprehension = await Apprehension.findById(req.params.id);
+    const apprehension = await hydrateApprehension(req.params.id);
 
     if (!apprehension) {
       return res.status(404).json({
@@ -226,29 +233,9 @@ exports.getApprehensionById = async (req, res, next) => {
       });
     }
 
-    const violations = await ApprehensionViolation.findByApprehensionId(
-      req.params.id
-    );
-
-    const enforcers = await ApprehensionEnforcer.findByApprehensionId(
-      req.params.id
-    );
-    
-    const processors = await ApprehensionAssignment.findByApprehensionId(
-      req.params.id
-    );
-
-    const transactions = await Transaction.findByApprehensionId(req.params.id);
-
     res.status(200).json({
       success: true,
-      data: {
-        ...apprehension,
-        violations,
-        enforcers,
-        processors,
-        transactions,
-      },
+      data: apprehension,
     });
   } catch (err) {
     next(err);
@@ -257,191 +244,33 @@ exports.getApprehensionById = async (req, res, next) => {
 
 exports.getApprehensionsByDriver = async (req, res, next) => {
   try {
-    const driverId = req.params.driverId;
-
-    console.log("========== DEBUG getApprehensionsByDriver ==========");
-    console.log("Requested driverId:", driverId);
-
-    const [driverRows] = await pool.query(
-      `SELECT id, driver_code, first_name, middle_name, last_name, classification
-       FROM drivers
-       WHERE id = ?`,
-      [driverId]
-    );
-
-    console.log("Driver found:", driverRows);
-
-    const [vehicleRows] = await pool.query(
-      `SELECT id, vehicle_code, driver_id, plate_number, franchise_id, status
-       FROM vehicles
-       WHERE driver_id = ?`,
-      [driverId]
-    );
-
-    console.log("Vehicles owned by driver:", vehicleRows);
-
-    const [directRows] = await pool.query(
-      `SELECT id, ticket_number, driver_id, vehicle_id, violator_type, status
-       FROM apprehensions
-       WHERE driver_id = ?
-       ORDER BY apprehension_date DESC`,
-      [driverId]
-    );
-
-    console.log("Apprehensions matched by driver_id:", directRows);
-
-    const [vehicleMatchedRows] = await pool.query(
-      `SELECT 
-        apprehensions.id,
-        apprehensions.ticket_number,
-        apprehensions.driver_id,
-        apprehensions.vehicle_id,
-        apprehensions.violator_type,
-        apprehensions.status,
-        vehicles.driver_id AS vehicle_owner_driver_id,
-        vehicles.plate_number
-       FROM apprehensions
-       LEFT JOIN vehicles ON vehicles.id = apprehensions.vehicle_id
-       WHERE vehicles.driver_id = ?
-       ORDER BY apprehensions.apprehension_date DESC`,
-      [driverId]
-    );
-
-    console.log("Apprehensions matched by vehicle owner:", vehicleMatchedRows);
-
-    const [allRowsForCheck] = await pool.query(
-      `SELECT 
-        apprehensions.id,
-        apprehensions.ticket_number,
-        apprehensions.driver_id,
-        apprehensions.vehicle_id,
-        apprehensions.unregistered_name,
-        apprehensions.violator_type,
-        apprehensions.status,
-        vehicles.driver_id AS vehicle_owner_driver_id,
-        vehicles.plate_number,
-        TRIM(CONCAT(
-          COALESCE(drivers.first_name, ''),
-          ' ',
-          COALESCE(drivers.middle_name, ''),
-          ' ',
-          COALESCE(drivers.last_name, ''),
-          ' ',
-          COALESCE(drivers.suffix, '')
-        )) AS driver_name
-       FROM apprehensions
-       LEFT JOIN vehicles ON vehicles.id = apprehensions.vehicle_id
-       LEFT JOIN drivers ON drivers.id = apprehensions.driver_id
-       ORDER BY apprehensions.created_at DESC`
-    );
-
-    console.log("All apprehensions relationship check:", allRowsForCheck);
-
-    const [matchedRows] = await pool.query(
-      `SELECT DISTINCT apprehensions.*
-       FROM apprehensions
-       LEFT JOIN vehicles 
-        ON vehicles.id = apprehensions.vehicle_id
-       WHERE apprehensions.driver_id = ?
-          OR vehicles.driver_id = ?
-       ORDER BY apprehensions.apprehension_date DESC`,
-      [driverId, driverId]
-    );
-
-    console.log("Final matched rows:", matchedRows);
+    const apprehensions = await Apprehension.findByDriverId(req.params.driverId);
 
     const enrichedApprehensions = await Promise.all(
-      matchedRows.map(async (apprehension) => {
-        const fullApprehension = await Apprehension.findById(apprehension.id);
-
-        const violations = await ApprehensionViolation.findByApprehensionId(
-          apprehension.id
-        );
-
-        const enforcers = await ApprehensionEnforcer.findByApprehensionId(
-          apprehension.id
-        );
-
-        const processors = await ApprehensionAssignment.findByApprehensionId(
-          apprehension.id
-        );
-
-        const transactions = await Transaction.findByApprehensionId(
-          apprehension.id
-        );
-
-        console.log("Enriched apprehension:", {
-          id: apprehension.id,
-          ticket_number: fullApprehension?.ticket_number,
-          driver_id: fullApprehension?.driver_id,
-          vehicle_id: fullApprehension?.vehicle_id,
-          plate_number: fullApprehension?.plate_number,
-          violations,
-          enforcers,
-          transactions,
-        });
-
-        return {
-          ...fullApprehension,
-          violations,
-          enforcers,
-          processors,
-          transactions,
-        };
-      })
+      apprehensions.map((apprehension) => hydrateApprehension(apprehension.id))
     );
-
-    console.log("Final enriched count:", enrichedApprehensions.length);
-    console.log("========== END DEBUG getApprehensionsByDriver ==========");
 
     res.status(200).json({
       success: true,
-      data: enrichedApprehensions,
+      data: enrichedApprehensions.filter(Boolean),
     });
   } catch (err) {
-    console.error("getApprehensionsByDriver DEBUG ERROR:", err);
     next(err);
   }
 };
 
 exports.getApprehensionsByEnforcer = async (req, res, next) => {
   try {
-    const enforcerId = req.params.enforcerId;
+    const links = await ApprehensionEnforcer.findByEnforcerId(
+      req.params.enforcerId
+    );
 
-    const baseApprehensions = await Apprehension.findAll();
+    const apprehensionIds = [
+      ...new Set(links.map((link) => String(link.apprehension_id))),
+    ];
 
     const enrichedApprehensions = await Promise.all(
-      baseApprehensions.map(async (apprehension) => {
-        const enforcers = await ApprehensionEnforcer.findByApprehensionId(
-          apprehension.id
-        );
-
-        const isLinkedToEnforcer = enforcers.some(
-          (item) => Number(item.enforcer_id) === Number(enforcerId)
-        );
-
-        if (!isLinkedToEnforcer) return null;
-
-        const violations = await ApprehensionViolation.findByApprehensionId(
-          apprehension.id
-        );
-
-        const processors = await ApprehensionAssignment.findByApprehensionId(
-          apprehension.id
-        );
-
-        const transactions = await Transaction.findByApprehensionId(
-          apprehension.id
-        );
-
-        return {
-          ...apprehension,
-          violations,
-          enforcers,
-          processors,
-          transactions,
-        };
-      })
+      apprehensionIds.map((id) => hydrateApprehension(id))
     );
 
     res.status(200).json({
@@ -454,22 +283,26 @@ exports.getApprehensionsByEnforcer = async (req, res, next) => {
 };
 
 exports.startProcessingApprehension = async (req, res, next) => {
-  const connection = await pool.getConnection();
+  const session = await mongoose.startSession();
 
   try {
-    await connection.beginTransaction();
+    session.startTransaction();
 
     const apprehensionId = req.params.id;
-    const adminId = req.user?.id || req.user?.admin_id || null;
+    const adminId = getAdminId(req);
     const { notes } = req.body;
 
     if (!adminId) {
       throw new Error("Authenticated admin not found");
     }
 
-    const apprehension = await Apprehension.findById(apprehensionId);
+    const apprehension = await Apprehension.findById(apprehensionId).session(
+      session
+    );
 
     if (!apprehension) {
+      await session.abortTransaction();
+
       return res.status(404).json({
         success: false,
         message: "Apprehension not found",
@@ -477,94 +310,80 @@ exports.startProcessingApprehension = async (req, res, next) => {
     }
 
     const existingAssignment =
-    await ApprehensionAssignment.findByApprehensionAndAdmin(
-      apprehensionId,
-      adminId,
-      connection
-    );
+      await ApprehensionAssignment.findByApprehensionAndAdmin(
+        apprehensionId,
+        adminId,
+        { session }
+      );
 
     if (existingAssignment) {
-      await connection.rollback();
+      await session.abortTransaction();
 
-    return res.status(400).json({
-      success: false,
-      message: "You are already processing this apprehension",
-    });
+      return res.status(400).json({
+        success: false,
+        message: "You are already processing this apprehension",
+      });
     }
 
-    await ApprehensionAssignment.create(
-    {
+    await ApprehensionAssignment.createAssignment(
+      {
         apprehension_id: apprehensionId,
         admin_id: adminId,
         notes: notes || "Started processing this apprehension",
-    },
-    connection
+      },
+      { session }
     );
 
     if (apprehension.status === "NEW") {
-    await Apprehension.updateStatus(
+      await Apprehension.updateStatus(
         apprehensionId,
         "ON_PROCESS",
-        connection
-    );
+        { session }
+      );
     }
 
-    await AuditLog.create(
-    {
-        admin_id: adminId,
-        module_name: "APPREHENSION",
-        action_type: "START_PROCESSING",
-        description: `Started processing apprehension ${
+    await session.commitTransaction();
+
+    await AuditService.log({
+      userId: adminId,
+      action: "START_PROCESSING",
+      module: "APPREHENSION",
+      recordId: apprehensionId,
+      description: `Started processing apprehension ${
         apprehension.ticket_number || apprehension.apprehension_code
-        }`,
-    },
-    connection
-    );
+      }`,
+      ipAddress: req.ip,
+    });
 
-    await connection.commit();
-
-    const updated = await Apprehension.findById(apprehensionId);
-    const violations = await ApprehensionViolation.findByApprehensionId(
-      apprehensionId
-    );
-    const enforcers = await ApprehensionEnforcer.findByApprehensionId(
-      apprehensionId
-    );
-    const processors = await ApprehensionAssignment.findByApprehensionId(
-      apprehensionId
-    );
+    const updated = await hydrateApprehension(apprehensionId);
 
     res.status(200).json({
       success: true,
       message: "Apprehension processing started",
-      data: {
-        ...updated,
-        violations,
-        enforcers,
-        processors,
-      },
+      data: updated,
     });
   } catch (err) {
-    await connection.rollback();
+    await session.abortTransaction();
     next(err);
   } finally {
-    connection.release();
+    session.endSession();
   }
 };
-
 exports.updateApprehension = async (req, res, next) => {
-  const connection = await pool.getConnection();
+  const session = await mongoose.startSession();
 
   try {
-    await connection.beginTransaction();
+    session.startTransaction();
 
     const apprehensionId = req.params.id;
-    const adminId = req.user?.id || req.user?.admin_id || null;
+    const adminId = getAdminId(req);
 
-    const existing = await Apprehension.findById(apprehensionId);
+    const existing = await Apprehension.findById(apprehensionId).session(
+      session
+    );
 
     if (!existing) {
-      await connection.rollback();
+      await session.abortTransaction();
 
       return res.status(404).json({
         success: false,
@@ -593,31 +412,23 @@ exports.updateApprehension = async (req, res, next) => {
       throw new Error("Apprehension date is required");
     }
 
-    if (!Array.isArray(violation_type_ids) || violation_type_ids.length === 0) {
-      throw new Error("At least one violation type is required");
-    }
-
-    if (!Array.isArray(enforcer_ids) || enforcer_ids.length === 0) {
-      throw new Error("At least one enforcer is required");
-    }
-
-    await validateDriverVehicle(connection, driver_id, vehicle_id);
+    await validateDriverVehicle(driver_id, vehicle_id);
 
     await ApprehensionViolation.deleteByApprehensionId(
       apprehensionId,
-      connection
+      { session }
     );
 
     await ApprehensionEnforcer.deleteByApprehensionId(
       apprehensionId,
-      connection
+      { session }
     );
 
     const violationResult =
       await ApprehensionViolation.createManyFromViolationTypeIds(
         apprehensionId,
         violation_type_ids,
-        connection
+        { session }
       );
 
     const totalPenalty = Number(violationResult.totalPenalty || 0);
@@ -628,31 +439,21 @@ exports.updateApprehension = async (req, res, next) => {
       apprehensionId,
       enforcer_ids,
       totalCommission,
-      connection
+      { session }
     );
 
     const finalViolatorType = violator_type || existing.violator_type;
+    const isUnregistered = finalViolatorType === "UNREGISTERED_PERSON";
 
-    await Apprehension.update(
+    await Apprehension.updateRecord(
       apprehensionId,
       {
-        driver_id:
-          finalViolatorType === "UNREGISTERED_PERSON" ? null : driver_id,
-        vehicle_id:
-          finalViolatorType === "UNREGISTERED_PERSON" ? null : vehicle_id,
+        driver_id: isUnregistered ? null : cleanId(driver_id),
+        vehicle_id: isUnregistered ? null : cleanId(vehicle_id),
 
-        unregistered_name:
-          finalViolatorType === "UNREGISTERED_PERSON"
-            ? unregistered_name
-            : null,
-        unregistered_contact:
-          finalViolatorType === "UNREGISTERED_PERSON"
-            ? unregistered_contact
-            : null,
-        unregistered_address:
-          finalViolatorType === "UNREGISTERED_PERSON"
-            ? unregistered_address
-            : null,
+        unregistered_name: isUnregistered ? unregistered_name : null,
+        unregistered_contact: isUnregistered ? unregistered_contact : null,
+        unregistered_address: isUnregistered ? unregistered_address : null,
 
         apprehension_date,
         location,
@@ -661,71 +462,44 @@ exports.updateApprehension = async (req, res, next) => {
         commission_rate: rate,
         remarks,
       },
-      connection
+      { session }
     );
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "APPREHENSION",
-        action_type: "UPDATE",
-        description: `Updated apprehension ${
-          existing.ticket_number || existing.apprehension_code
-        }`,
-      },
-      connection
-    );
+    await session.commitTransaction();
 
-    await connection.commit();
+    await AuditService.log({
+      userId: adminId,
+      action: "UPDATE",
+      module: "APPREHENSION",
+      recordId: apprehensionId,
+      description: `Updated apprehension ${
+        existing.ticket_number || existing.apprehension_code
+      }`,
+      ipAddress: req.ip,
+    });
 
-    const updated = await Apprehension.findById(apprehensionId);
-
-    const violations = await ApprehensionViolation.findByApprehensionId(
-      apprehensionId
-    );
-
-    const enforcers = await ApprehensionEnforcer.findByApprehensionId(
-      apprehensionId
-    );
-
-    let processors = [];
-
-    try {
-      const ApprehensionAssignment = require("../models/ApprehensionAssignment");
-
-      processors = await ApprehensionAssignment.findByApprehensionId(
-        apprehensionId
-      );
-    } catch {
-      processors = [];
-    }
+    const updated = await hydrateApprehension(apprehensionId);
 
     res.status(200).json({
       success: true,
       message: "Apprehension updated successfully",
-      data: {
-        ...updated,
-        violations,
-        enforcers,
-        processors,
-      },
+      data: updated,
     });
   } catch (err) {
-    await connection.rollback();
+    await session.abortTransaction();
     next(err);
   } finally {
-    connection.release();
+    session.endSession();
   }
 };
-
 exports.recordPayment = async (req, res, next) => {
-  const connection = await pool.getConnection();
+  const session = await mongoose.startSession();
 
   try {
-    await connection.beginTransaction();
+    session.startTransaction();
 
     const apprehensionId = req.params.id;
-    const adminId = req.user?.id || req.user?.admin_id || null;
+    const adminId = getAdminId(req);
 
     const {
       amount_paid,
@@ -735,10 +509,12 @@ exports.recordPayment = async (req, res, next) => {
       remarks,
     } = req.body;
 
-    const apprehension = await Apprehension.findById(apprehensionId);
+    const apprehension = await Apprehension.findById(apprehensionId).session(
+      session
+    );
 
     if (!apprehension) {
-      await connection.rollback();
+      await session.abortTransaction();
 
       return res.status(404).json({
         success: false,
@@ -747,12 +523,14 @@ exports.recordPayment = async (req, res, next) => {
     }
 
     if (["PAID", "SETTLED", "DONE", "CANCELLED"].includes(apprehension.status)) {
-      throw new Error(`Cannot record payment because apprehension is already ${apprehension.status}`);
+      throw new Error(
+        `Cannot record payment because apprehension is already ${apprehension.status}`
+      );
     }
 
     const alreadyPaid = await Transaction.hasPaymentByApprehensionId(
       apprehensionId,
-      connection
+      { session }
     );
 
     if (alreadyPaid) {
@@ -772,69 +550,68 @@ exports.recordPayment = async (req, res, next) => {
     const transactionCode = generateCode("TRX");
 
     await Transaction.create(
-      {
-        transaction_code: transactionCode,
-        apprehension_id: apprehensionId,
-        amount_paid: amountPaid,
-        payment_method: payment_method || "CASH",
-        or_number,
-        action_taken: "PAYMENT_RECORDED",
-        remarks,
-        paid_at: paid_at || new Date(),
-        created_by_admin_id: adminId,
-      },
-      connection
+      [
+        {
+          transaction_code: transactionCode,
+          apprehension_id: apprehensionId,
+          amount_paid: amountPaid,
+          payment_method: payment_method || "CASH",
+          or_number,
+          action_taken: "PAYMENT_RECORDED",
+          remarks,
+          paid_at: paid_at || new Date(),
+          created_by_admin_id: adminId,
+        },
+      ],
+      { session }
     );
 
-    await Apprehension.updateStatus(apprehensionId, "PAID", connection);
+    await Apprehension.updateStatus(apprehensionId, "PAID", { session });
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "APPREHENSION",
-        action_type: "RECORD_PAYMENT",
-        description: `Recorded payment for apprehension ${
-          apprehension.ticket_number || apprehension.apprehension_code
-        } with OR No. ${or_number}`,
-      },
-      connection
-    );
+    await session.commitTransaction();
 
-    await connection.commit();
+    await AuditService.log({
+      userId: adminId,
+      action: "RECORD_PAYMENT",
+      module: "APPREHENSION",
+      recordId: apprehensionId,
+      description: `Recorded payment for apprehension ${
+        apprehension.ticket_number || apprehension.apprehension_code
+      } with OR No. ${or_number}`,
+      ipAddress: req.ip,
+    });
 
-    const updated = await Apprehension.findById(apprehensionId);
-    const transactions = await Transaction.findByApprehensionId(apprehensionId);
+    const updated = await hydrateApprehension(apprehensionId);
 
     res.status(200).json({
       success: true,
       message: "Payment recorded successfully",
-      data: {
-        ...updated,
-        transactions,
-      },
+      data: updated,
     });
   } catch (err) {
-    await connection.rollback();
+    await session.abortTransaction();
     next(err);
   } finally {
-    connection.release();
+    session.endSession();
   }
 };
 
 exports.settleApprehension = async (req, res, next) => {
-  const connection = await pool.getConnection();
+  const session = await mongoose.startSession();
 
   try {
-    await connection.beginTransaction();
+    session.startTransaction();
 
     const apprehensionId = req.params.id;
-    const adminId = req.user?.id || req.user?.admin_id || null;
-    const { remarks, release_vehicle } = req.body;
+    const adminId = getAdminId(req);
+    const { release_vehicle } = req.body;
 
-    const apprehension = await Apprehension.findById(apprehensionId);
+    const apprehension = await Apprehension.findById(apprehensionId).session(
+      session
+    );
 
     if (!apprehension) {
-      await connection.rollback();
+      await session.abortTransaction();
 
       return res.status(404).json({
         success: false,
@@ -846,27 +623,28 @@ exports.settleApprehension = async (req, res, next) => {
       throw new Error("Apprehension must be paid before it can be settled");
     }
 
-    await Apprehension.updateStatus(apprehensionId, "SETTLED", connection);
+    await Apprehension.updateStatus(apprehensionId, "SETTLED", { session });
 
     if (release_vehicle && apprehension.vehicle_id) {
-      await updateVehicleStatus(connection, apprehension.vehicle_id, "REGISTERED");
+      await updateVehicleStatus(apprehension.vehicle_id, "REGISTERED", {
+        session,
+      });
     }
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "APPREHENSION",
-        action_type: "SETTLE",
-        description: `Settled apprehension ${
-          apprehension.ticket_number || apprehension.apprehension_code
-        }`,
-      },
-      connection
-    );
+    await session.commitTransaction();
 
-    await connection.commit();
+    await AuditService.log({
+      userId: adminId,
+      action: "SETTLE",
+      module: "APPREHENSION",
+      recordId: apprehensionId,
+      description: `Settled apprehension ${
+        apprehension.ticket_number || apprehension.apprehension_code
+      }`,
+      ipAddress: req.ip,
+    });
 
-    const updated = await Apprehension.findById(apprehensionId);
+    const updated = await hydrateApprehension(apprehensionId);
 
     res.status(200).json({
       success: true,
@@ -874,27 +652,29 @@ exports.settleApprehension = async (req, res, next) => {
       data: updated,
     });
   } catch (err) {
-    await connection.rollback();
+    await session.abortTransaction();
     next(err);
   } finally {
-    connection.release();
+    session.endSession();
   }
 };
 
 exports.impoundVehicle = async (req, res, next) => {
-  const connection = await pool.getConnection();
+  const session = await mongoose.startSession();
 
   try {
-    await connection.beginTransaction();
+    session.startTransaction();
 
     const apprehensionId = req.params.id;
-    const adminId = req.user?.id || req.user?.admin_id || null;
+    const adminId = getAdminId(req);
     const { remarks } = req.body;
 
-    const apprehension = await Apprehension.findById(apprehensionId);
+    const apprehension = await Apprehension.findById(apprehensionId).session(
+      session
+    );
 
     if (!apprehension) {
-      await connection.rollback();
+      await session.abortTransaction();
 
       return res.status(404).json({
         success: false,
@@ -906,23 +686,24 @@ exports.impoundVehicle = async (req, res, next) => {
       throw new Error("No vehicle connected to this apprehension");
     }
 
-    await updateVehicleStatus(connection, apprehension.vehicle_id, "IMPOUNDED");
+    await updateVehicleStatus(apprehension.vehicle_id, "IMPOUNDED", {
+      session,
+    });
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "APPREHENSION",
-        action_type: "IMPOUND_VEHICLE",
-        description: `Marked vehicle as impounded for apprehension ${
-          apprehension.ticket_number || apprehension.apprehension_code
-        }${remarks ? ` - ${remarks}` : ""}`,
-      },
-      connection
-    );
+    await session.commitTransaction();
 
-    await connection.commit();
+    await AuditService.log({
+      userId: adminId,
+      action: "IMPOUND_VEHICLE",
+      module: "APPREHENSION",
+      recordId: apprehensionId,
+      description: `Marked vehicle as impounded for apprehension ${
+        apprehension.ticket_number || apprehension.apprehension_code
+      }${remarks ? ` - ${remarks}` : ""}`,
+      ipAddress: req.ip,
+    });
 
-    const updated = await Apprehension.findById(apprehensionId);
+    const updated = await hydrateApprehension(apprehensionId);
 
     res.status(200).json({
       success: true,
@@ -930,28 +711,22 @@ exports.impoundVehicle = async (req, res, next) => {
       data: updated,
     });
   } catch (err) {
-    await connection.rollback();
+    await session.abortTransaction();
     next(err);
   } finally {
-    connection.release();
+    session.endSession();
   }
 };
 
 exports.cancelApprehension = async (req, res, next) => {
-  const connection = await pool.getConnection();
-
   try {
-    await connection.beginTransaction();
-
     const apprehensionId = req.params.id;
-    const adminId = req.user?.id || req.user?.admin_id || null;
+    const adminId = getAdminId(req);
     const { reason } = req.body;
 
     const apprehension = await Apprehension.findById(apprehensionId);
 
     if (!apprehension) {
-      await connection.rollback();
-
       return res.status(404).json({
         success: false,
         message: "Apprehension not found",
@@ -966,23 +741,20 @@ exports.cancelApprehension = async (req, res, next) => {
       throw new Error("Cancellation reason is required");
     }
 
-    await Apprehension.updateStatus(apprehensionId, "CANCELLED", connection);
+    await Apprehension.updateStatus(apprehensionId, "CANCELLED");
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "APPREHENSION",
-        action_type: "CANCEL",
-        description: `Cancelled apprehension ${
-          apprehension.ticket_number || apprehension.apprehension_code
-        }. Reason: ${reason}`,
-      },
-      connection
-    );
+    await AuditService.log({
+      userId: adminId,
+      action: "CANCEL",
+      module: "APPREHENSION",
+      recordId: apprehensionId,
+      description: `Cancelled apprehension ${
+        apprehension.ticket_number || apprehension.apprehension_code
+      }. Reason: ${reason}`,
+      ipAddress: req.ip,
+    });
 
-    await connection.commit();
-
-    const updated = await Apprehension.findById(apprehensionId);
+    const updated = await hydrateApprehension(apprehensionId);
 
     res.status(200).json({
       success: true,
@@ -990,28 +762,19 @@ exports.cancelApprehension = async (req, res, next) => {
       data: updated,
     });
   } catch (err) {
-    await connection.rollback();
     next(err);
-  } finally {
-    connection.release();
   }
 };
 
 exports.disputeApprehension = async (req, res, next) => {
-  const connection = await pool.getConnection();
-
   try {
-    await connection.beginTransaction();
-
     const apprehensionId = req.params.id;
-    const adminId = req.user?.id || req.user?.admin_id || null;
+    const adminId = getAdminId(req);
     const { reason } = req.body;
 
     const apprehension = await Apprehension.findById(apprehensionId);
 
     if (!apprehension) {
-      await connection.rollback();
-
       return res.status(404).json({
         success: false,
         message: "Apprehension not found",
@@ -1026,23 +789,20 @@ exports.disputeApprehension = async (req, res, next) => {
       throw new Error("Dispute reason is required");
     }
 
-    await Apprehension.updateStatus(apprehensionId, "DISPUTED", connection);
+    await Apprehension.updateStatus(apprehensionId, "DISPUTED");
 
-    await AuditLog.create(
-      {
-        admin_id: adminId,
-        module_name: "APPREHENSION",
-        action_type: "DISPUTE",
-        description: `Marked apprehension ${
-          apprehension.ticket_number || apprehension.apprehension_code
-        } as disputed. Reason: ${reason}`,
-      },
-      connection
-    );
+    await AuditService.log({
+      userId: adminId,
+      action: "DISPUTE",
+      module: "APPREHENSION",
+      recordId: apprehensionId,
+      description: `Marked apprehension ${
+        apprehension.ticket_number || apprehension.apprehension_code
+      } as disputed. Reason: ${reason}`,
+      ipAddress: req.ip,
+    });
 
-    await connection.commit();
-
-    const updated = await Apprehension.findById(apprehensionId);
+    const updated = await hydrateApprehension(apprehensionId);
 
     res.status(200).json({
       success: true,
@@ -1050,9 +810,6 @@ exports.disputeApprehension = async (req, res, next) => {
       data: updated,
     });
   } catch (err) {
-    await connection.rollback();
     next(err);
-  } finally {
-    connection.release();
   }
 };

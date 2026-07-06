@@ -1,37 +1,75 @@
-const pool = require("../config/db");
+// models/AuditLog.js
 
-class AuditLog {
-  static async create(data, connection = pool) {
-    const [result] = await connection.query(
-      `INSERT INTO audit_logs (
-        admin_id,
-        module_name,
-        action_type,
-        description
-      ) VALUES (?, ?, ?, ?)`,
-      [
-        data.admin_id || null,
-        data.module_name,
-        data.action_type,
-        data.description || null,
-      ]
-    );
+const mongoose = require("mongoose");
 
-    return result;
+const auditLogSchema = new mongoose.Schema(
+  {
+    admin_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Admin",
+      default: null,
+    },
+
+    module_name: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    action_type: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    record_id: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    description: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    ip_address: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+  },
+  {
+    timestamps: {
+      createdAt: "created_at",
+      updatedAt: "updated_at",
+    },
   }
+);
 
-  static async findAll() {
-    const [rows] = await pool.query(
-      `SELECT 
-        audit_logs.*,
-        admins.full_name AS admin_name
-       FROM audit_logs
-       LEFT JOIN admins ON admins.id = audit_logs.admin_id
-       ORDER BY audit_logs.created_at DESC`
-    );
+auditLogSchema.set("toJSON", {
+  virtuals: true,
+  transform(doc, ret) {
+    delete ret.__v;
+    return ret;
+  },
+});
 
-    return rows;
-  }
-}
+auditLogSchema.statics.findAll = async function () {
+  const logs = await this.find()
+    .populate("admin_id", "full_name")
+    .sort({ created_at: -1 });
 
-module.exports = AuditLog;
+  return logs.map((log) => {
+    const item = log.toObject({ virtuals: true });
+
+    return {
+      ...item,
+      id: String(item._id),
+      admin_name: item.admin_id?.full_name || null,
+    };
+  });
+};
+
+module.exports = mongoose.model("AuditLog", auditLogSchema, "audit_logs");

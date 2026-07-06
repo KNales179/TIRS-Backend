@@ -1,3 +1,5 @@
+// services/auditService.js
+
 const AuditLog = require("../models/AuditLog");
 
 class AuditService {
@@ -11,10 +13,10 @@ class AuditService {
   }) {
     try {
       await AuditLog.create({
-        user_id: userId,
-        action,
-        module,
-        record_id: recordId,
+        admin_id: userId || null,
+        action_type: action,
+        module_name: module,
+        record_id: recordId ? String(recordId) : null,
         description,
         ip_address: ipAddress,
       });

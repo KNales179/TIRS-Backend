@@ -1,3 +1,5 @@
+// validators/todaValidator.js
+
 const { body, param } = require("express-validator");
 
 const validPositions = [
@@ -36,6 +38,11 @@ const officerValidators = [
   body("officers.*.address")
     .optional({ nullable: true, checkFalsy: true })
     .trim(),
+
+  body("officers.*.status")
+    .optional()
+    .isIn(validStatuses)
+    .withMessage("Invalid officer status"),
 ];
 
 const memberValidators = [
@@ -62,8 +69,13 @@ const memberValidators = [
 
   body("members.*.driver_id")
     .optional({ nullable: true, checkFalsy: true })
-    .isInt()
-    .withMessage("Member driver ID must be a valid integer"),
+    .isMongoId()
+    .withMessage("Member driver ID must be a valid MongoDB ID"),
+
+  body("members.*.status")
+    .optional()
+    .isIn(validStatuses)
+    .withMessage("Invalid member status"),
 ];
 
 exports.createTodaValidator = [
@@ -92,8 +104,8 @@ exports.createTodaValidator = [
 
 exports.updateTodaValidator = [
   param("id")
-    .isInt()
-    .withMessage("TODA ID must be a valid integer"),
+    .isMongoId()
+    .withMessage("TODA ID must be a valid MongoDB ID"),
 
   body("name")
     .trim()
@@ -120,8 +132,8 @@ exports.updateTodaValidator = [
 
 exports.addTodaMemberValidator = [
   param("id")
-    .isInt()
-    .withMessage("TODA ID must be a valid integer"),
+    .isMongoId()
+    .withMessage("TODA ID must be a valid MongoDB ID"),
 
   body("full_name")
     .trim()
@@ -142,8 +154,8 @@ exports.addTodaMemberValidator = [
 
   body("driver_id")
     .optional({ nullable: true, checkFalsy: true })
-    .isInt()
-    .withMessage("Driver ID must be a valid integer"),
+    .isMongoId()
+    .withMessage("Driver ID must be a valid MongoDB ID"),
 
   body("status")
     .optional()

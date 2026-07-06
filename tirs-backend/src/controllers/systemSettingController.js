@@ -1,5 +1,7 @@
+// controllers/systemSettingController.js
+
 const SystemSetting = require("../models/SystemSetting");
-const AuditLog = require("../models/AuditLog");
+const AuditService = require("../services/auditService");
 
 function getAdminId(req) {
   return req.user?.id || req.admin?.id || req.userId || null;
@@ -7,7 +9,9 @@ function getAdminId(req) {
 
 exports.getCommissionRate = async (req, res, next) => {
   try {
-    const setting = await SystemSetting.findByKey("apprehension_commission_rate");
+    const setting = await SystemSetting.findByKey(
+      "apprehension_commission_rate"
+    );
 
     res.status(200).json({
       success: true,
@@ -25,6 +29,13 @@ exports.updateCommissionRate = async (req, res, next) => {
     const adminId = getAdminId(req);
     const commissionRate = Number(req.body.commission_rate || 0);
 
+    if (!Number.isFinite(commissionRate) || commissionRate < 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid commission rate",
+      });
+    }
+
     await SystemSetting.upsert({
       setting_key: "apprehension_commission_rate",
       setting_value: String(commissionRate),
@@ -33,11 +44,13 @@ exports.updateCommissionRate = async (req, res, next) => {
       updated_by_admin_id: adminId,
     });
 
-    await AuditLog.create({
-      admin_id: adminId,
-      module_name: "SETTINGS",
-      action_type: "UPDATE_COMMISSION_RATE",
+    await AuditService.log({
+      userId: adminId,
+      action: "UPDATE_COMMISSION_RATE",
+      module: "SETTINGS",
+      recordId: "apprehension_commission_rate",
       description: `Updated apprehension commission rate to ${commissionRate}`,
+      ipAddress: req.ip,
     });
 
     res.status(200).json({

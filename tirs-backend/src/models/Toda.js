@@ -1,70 +1,96 @@
-const pool = require("../config/db");
+// models/Toda.js
 
-class Toda {
-  static async create(data, connection = pool) {
-    const [result] = await connection.query(
-      `INSERT INTO todas (
-        toda_code,
-        name,
-        barangay,
-        status,
-        created_by_admin_id
-      ) VALUES (?, ?, ?, ?, ?)`,
-      [
-        data.toda_code,
-        data.name,
-        data.barangay,
-        data.status || "ACTIVE",
-        data.created_by_admin_id || null,
-      ]
-    );
+const mongoose = require("mongoose");
 
-    return result;
-  }
-
-  static async findAll() {
-    const [rows] = await pool.query(
-      `SELECT * FROM todas ORDER BY barangay ASC, name ASC`
-    );
-
-    return rows;
-  }
-
-  static async findById(id) {
-    const [rows] = await pool.query(
-      `SELECT * FROM todas WHERE id = ?`,
-      [id]
-    );
-
-    return rows[0];
-  }
-
-  static async update(id, data, connection = pool) {
-    const [result] = await connection.query(
-      `UPDATE todas SET
-        name = ?,
-        barangay = ?,
-        status = ?
-      WHERE id = ?`,
-      [
-        data.name,
-        data.barangay,
-        data.status || "ACTIVE",
-        id,
-      ]
-    );
-
-    return result;
-  }
-
-  static async softDelete(id, connection = pool) {
-    const [result] = await connection.query(
-      `UPDATE todas SET status = 'INACTIVE' WHERE id = ?`,
-      [id]
-    );
-
-    return result;
-  }
+function toId(value) {
+  return value ? String(value) : null;
 }
 
-module.exports = Toda;
+function mapToda(doc) {
+  if (!doc) return null;
+
+  const item = doc.toObject ? doc.toObject({ virtuals: true }) : doc;
+
+  return {
+    id: toId(item._id),
+    toda_code: item.toda_code,
+    name: item.name,
+    barangay: item.barangay,
+    status: item.status,
+    created_by_admin_id: toId(item.created_by_admin_id),
+    created_at: item.created_at,
+    updated_at: item.updated_at,
+  };
+}
+
+const todaSchema = new mongoose.Schema(
+  {
+    toda_code: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true,
+    },
+
+    name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    barangay: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    status: {
+      type: String,
+      enum: ["ACTIVE", "INACTIVE"],
+      default: "ACTIVE",
+    },
+
+    created_by_admin_id: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Admin",
+      default: null,
+    },
+  },
+  {
+    timestamps: {
+      createdAt: "created_at",
+      updatedAt: "updated_at",
+    },
+  }
+);
+
+todaSchema.set("toJSON", {
+  virtuals: true,
+  transform(doc, ret) {
+    delete ret.__v;
+    return ret;
+  },
+});
+
+todaSchema.statics.mapToda = mapToda;
+
+todaSchema.statics.findAllRecords = async function () {
+  const todas = await this.find().sort({ barangay: 1, name: 1 });
+  return todas.map(mapToda);
+};
+
+todaSchema.statics.findRecordById = async function (id) {
+  const toda = await this.findById(id);
+  return mapToda(toda);
+};
+
+todaSchema.statics.softDelete = function (id) {
+  return this.updateOne(
+    { _id: id },
+    {
+      status: "INACTIVE",
+    }
+  );
+};
+
+module.exports = mongoose.model("Toda", todaSchema, "todas");
