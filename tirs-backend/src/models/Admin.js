@@ -1,173 +1,150 @@
 // models/Admin.js
 
-const pool = require("../config/db");
+const mongoose = require("mongoose");
 
-class Admin {
-  static async countAdmins() {
-    const [rows] = await pool.query(`SELECT COUNT(*) AS total FROM admins`);
-    return rows[0].total;
+const adminSchema = new mongoose.Schema(
+  {
+    admin_code: {
+      type: String,
+      unique: true,
+      sparse: true,
+      trim: true,
+    },
+
+    full_name: {
+      type: String,
+      required: true,
+      trim: true,
+    },
+
+    username: {
+      type: String,
+      required: true,
+      unique: true,
+      trim: true,
+    },
+
+    email: {
+      type: String,
+      default: null,
+      trim: true,
+    },
+
+    password: {
+      type: String,
+      required: true,
+    },
+
+    role: {
+      type: String,
+      enum: ["SUPER_ADMIN", "ADMIN", "STAFF", "VIEWER"],
+      default: "ADMIN",
+    },
+
+    status: {
+      type: String,
+      enum: ["ACTIVE", "INACTIVE"],
+      default: "ACTIVE",
+    },
+
+    must_change_password: {
+      type: Boolean,
+      default: true,
+    },
+
+    created_by: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Admin",
+      default: null,
+    },
+  },
+  {
+    timestamps: {
+      createdAt: "created_at",
+      updatedAt: "updated_at",
+    },
   }
+);
 
-  static async countSuperAdmins() {
-    const [rows] = await pool.query(
-      `SELECT COUNT(*) AS total FROM admins WHERE role = 'SUPER_ADMIN'`
-    );
-    return rows[0].total;
-  }
+adminSchema.set("toJSON", {
+  virtuals: true,
+  transform(doc, ret) {
+    delete ret.password;
+    delete ret.__v;
+    return ret;
+  },
+});
 
-  static async create(data) {
-    const [result] = await pool.query(
-      `INSERT INTO admins (
-        admin_code,
-        full_name,
-        username,
-        email,
-        password,
-        role,
-        status,
-        must_change_password,
-        created_by
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        data.admin_code,
-        data.full_name,
-        data.username,
-        data.email || null,
-        data.password,
-        data.role || "ADMIN",
-        data.status || "ACTIVE",
-        data.must_change_password ?? true,
-        data.created_by || null,
-      ]
-    );
+adminSchema.statics.countAdmins = function () {
+  return this.countDocuments();
+};
 
-    return result;
-  }
+adminSchema.statics.countSuperAdmins = function () {
+  return this.countDocuments({ role: "SUPER_ADMIN" });
+};
 
-  static async findByUsername(username) {
-    const [rows] = await pool.query(
-      `SELECT * FROM admins WHERE username = ?`,
-      [username]
-    );
+adminSchema.statics.findByUsername = function (username) {
+  return this.findOne({
+    username: String(username || "").trim(),
+  });
+};
 
-    return rows[0];
-  }
+adminSchema.statics.findPublicById = function (id) {
+  return this.findById(id).select("-password");
+};
 
-  static async findById(id) {
-    const [rows] = await pool.query(
-      `SELECT 
-        id,
-        admin_code,
-        full_name,
-        username,
-        email,
-        role,
-        status,
-        must_change_password,
-        created_at,
-        updated_at
-      FROM admins
-      WHERE id = ?`,
-      [id]
-    );
+adminSchema.statics.findByIdWithPassword = function (id) {
+  return this.findById(id);
+};
 
-    return rows[0];
-  }
+adminSchema.statics.findAll = function () {
+  return this.find()
+    .select("-password")
+    .sort({ created_at: -1 });
+};
 
-  static async findByIdWithPassword(id) {
-    const [rows] = await pool.query(
-      `SELECT *
-      FROM admins
-      WHERE id = ?`,
-      [id]
-    );
+adminSchema.statics.updatePassword = function (id, hashedPassword) {
+  return this.updateOne(
+    { _id: id },
+    {
+      password: hashedPassword,
+      must_change_password: false,
+    }
+  );
+};
 
-    return rows[0];
-  }
+adminSchema.statics.completeFirstLogin = function (id, data) {
+  return this.updateOne(
+    { _id: id },
+    {
+      username: data.username,
+      full_name: data.full_name,
+      email: data.email,
+      password: data.password,
+      must_change_password: false,
+      status: "ACTIVE",
+    }
+  );
+};
 
-  static async findAll() {
-    const [rows] = await pool.query(
-      `SELECT 
-        id,
-        admin_code,
-        full_name,
-        username,
-        email,
-        role,
-        status,
-        must_change_password,
-        created_at,
-        updated_at
-       FROM admins
-       ORDER BY created_at DESC`
-    );
+adminSchema.statics.updateProfile = function (id, data) {
+  return this.updateOne(
+    { _id: id },
+    {
+      username: data.username,
+      full_name: data.full_name,
+      email: data.email || null,
+    }
+  );
+};
 
-    return rows;
-  }
+adminSchema.statics.updateOwnPassword = function (id, hashedPassword) {
+  return this.updateOne(
+    { _id: id },
+    {
+      password: hashedPassword,
+    }
+  );
+};
 
-  static async updatePassword(id, hashedPassword) {
-    const [result] = await pool.query(
-      `UPDATE admins
-       SET password = ?, must_change_password = false
-       WHERE id = ?`,
-      [hashedPassword, id]
-    );
-
-    return result;
-  }
-
-  static async completeFirstLogin(id, data) {
-    const [result] = await pool.query(
-      `UPDATE admins
-      SET 
-        username = ?,
-        full_name = ?,
-        email = ?,
-        password = ?,
-        must_change_password = false,
-        status = 'ACTIVE'
-      WHERE id = ?`,
-      [
-        data.username,
-        data.full_name,
-        data.email,
-        data.password,
-        id,
-      ]
-    );
-
-    return result;
-  }
-
-  static async updateProfile(id, data) {
-    const [result] = await pool.query(
-      `UPDATE admins
-      SET
-        username = ?,
-        full_name = ?,
-        email = ?
-      WHERE id = ?`,
-      [
-        data.username,
-        data.full_name,
-        data.email || null,
-        id,
-      ]
-    );
-
-    return result;
-  }
-
-  static async updateOwnPassword(id, hashedPassword) {
-    const [result] = await pool.query(
-      `UPDATE admins
-      SET password = ?
-      WHERE id = ?`,
-      [hashedPassword, id]
-    );
-
-    return result;
-  }
-}
-
-module.exports = Admin;
+module.exports = mongoose.model("Admin", adminSchema);

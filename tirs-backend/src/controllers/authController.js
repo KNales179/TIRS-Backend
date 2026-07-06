@@ -6,10 +6,12 @@ const jwt = require("jsonwebtoken");
 const Admin = require("../models/Admin");
 const generateCode = require("../utils/generateCode");
 
+const getAdminId = (admin) => String(admin?._id || admin?.id);
+
 const generateToken = (admin) => {
   return jwt.sign(
     {
-      id: admin.id,
+      id: getAdminId(admin),
       username: admin.username,
       role: admin.role,
       must_change_password: admin.must_change_password,
@@ -33,6 +35,9 @@ class AuthController {
         });
       }
 
+      const username =
+        process.env.DEFAULT_SUPER_ADMIN_USERNAME || "superadmin";
+
       const tempPassword =
         process.env.DEFAULT_SUPER_ADMIN_PASSWORD || "TIRS-SUPER-ADMIN-123";
 
@@ -43,7 +48,7 @@ class AuthController {
       await Admin.create({
         admin_code: adminCode,
         full_name: "Temporary Super Admin",
-        username: "superadmin",
+        username,
         email: null,
         password: hashedPassword,
         role: "SUPER_ADMIN",
@@ -55,7 +60,7 @@ class AuthController {
         success: true,
         message: "Bootstrap super admin created successfully",
         login: {
-          username: "superadmin",
+          username,
           temporary_password: tempPassword,
         },
       });
@@ -116,7 +121,7 @@ class AuthController {
         must_change_password: Boolean(admin.must_change_password),
         token,
         user: {
-          id: admin.id,
+          id: getAdminId(admin),
           full_name: admin.full_name,
           username: admin.username,
           email: admin.email,
@@ -156,7 +161,7 @@ class AuthController {
 
       if (
         existingUsername &&
-        Number(existingUsername.id) !== Number(req.user.id)
+        String(existingUsername._id || existingUsername.id) !== String(req.user.id)
       ) {
         return res.status(400).json({
           success: false,
@@ -190,7 +195,7 @@ class AuthController {
 
   static async me(req, res) {
     try {
-      const admin = await Admin.findById(req.user.id);
+      const admin = await Admin.findPublicById(req.user.id);
 
       return res.status(200).json({
         success: true,

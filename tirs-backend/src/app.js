@@ -1,6 +1,7 @@
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
+const mongoose = require("mongoose");
 
 const authRoutes = require("./routes/authRoutes");
 const driverRoutes = require("./routes/driverRoutes");
@@ -12,7 +13,6 @@ const systemSettingRoutes = require("./routes/systemSettingRoutes");
 const todaRoutes = require("./routes/todaRoutes");
 
 const errorHandler = require("./middleware/errorHandler");
-const pool = require("./config/db");
 
 const app = express();
 
@@ -30,11 +30,11 @@ app.get("/", (req, res) => {
 
 app.get("/api/test-db", async (req, res) => {
   try {
-    const [rows] = await pool.query("SELECT 1 AS test");
     res.json({
       success: true,
       message: "Database connected successfully",
-      rows,
+      database: mongoose.connection.name,
+      readyState: mongoose.connection.readyState,
     });
   } catch (error) {
     console.error("DB TEST ERROR:", error);
@@ -57,4 +57,5 @@ app.use("/api/settings", systemSettingRoutes);
 app.use("/api/todas", todaRoutes);
 
 app.use(errorHandler);
+
 module.exports = app;
