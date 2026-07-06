@@ -1,0 +1,40 @@
+# dependencies
+node_modules/
+
+# env / secrets
+.env
+.env.*
+!.env.example
+
+# logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# build output
+dist/
+build/
+.vite/
+.cache/
+coverage/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# VS Code local history extension
+.history/
+
+# uploads/runtime files
+uploads/
+tmp/
+temp/
+
+# database backups
+*.sql
+*.sqlite
+*.db
