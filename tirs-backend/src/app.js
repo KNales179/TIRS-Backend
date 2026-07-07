@@ -1,4 +1,5 @@
 const express = require("express");
+const path = require("path");
 const cors = require("cors");
 const helmet = require("helmet");
 const mongoose = require("mongoose");
@@ -11,6 +12,7 @@ const violationTypeRoutes = require("./routes/violationTypeRoutes");
 const apprehensionRoutes = require("./routes/apprehensionRoutes");
 const systemSettingRoutes = require("./routes/systemSettingRoutes");
 const todaRoutes = require("./routes/todaRoutes");
+const uploadRoutes = require("./routes/uploadRoutes");
 
 const errorHandler = require("./middleware/errorHandler");
 
@@ -21,7 +23,7 @@ app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
-app.get("/", (req, res) => {
+app.get("/api/health", (req, res) => {
   res.json({
     success: true,
     message: "TIRS backend is running",
@@ -55,6 +57,13 @@ app.use("/api/violation-types", violationTypeRoutes);
 app.use("/api/apprehensions", apprehensionRoutes);
 app.use("/api/settings", systemSettingRoutes);
 app.use("/api/todas", todaRoutes);
+app.use("/api/uploads", uploadRoutes);
+
+app.use(express.static(path.join(__dirname, "../public")));
+
+app.get(/^\/(?!api).*/, (req, res) => {
+  res.sendFile(path.join(__dirname, "../public/index.html"));
+});
 
 app.use(errorHandler);
 

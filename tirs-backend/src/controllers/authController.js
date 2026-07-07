@@ -171,16 +171,26 @@ class AuthController {
 
       const hashedPassword = await bcrypt.hash(new_password, 10);
 
-      await Admin.completeFirstLogin(req.user.id, {
+      const updateResult = await Admin.completeFirstLogin(req.user.id, {
         username: username.trim(),
         full_name: full_name.trim(),
         email: email.trim(),
         password: hashedPassword,
       });
 
+      if (!updateResult.matchedCount) {
+        return res.status(404).json({
+          success: false,
+          message: "Admin account not found. Please login again.",
+        });
+      }
+
+      const updatedAdmin = await Admin.findPublicById(req.user.id);
+
       return res.status(200).json({
         success: true,
         message: "First login setup completed successfully",
+        user: updatedAdmin,
       });
     } catch (error) {
       console.error("COMPLETE FIRST LOGIN ERROR:", error);

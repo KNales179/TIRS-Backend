@@ -8,6 +8,23 @@ function toId(value) {
   return String(value);
 }
 
+function getAdminDisplayName(admin) {
+  if (!admin) return null;
+
+  return (
+    admin.full_name ||
+    admin.fullName ||
+    [admin.first_name, admin.middle_name, admin.last_name, admin.suffix]
+      .filter(Boolean)
+      .join(" ")
+      .trim() ||
+    admin.name ||
+    admin.username ||
+    admin.email ||
+    null
+  );
+}
+
 function mapTransaction(doc) {
   if (!doc) return null;
 
@@ -27,6 +44,8 @@ function mapTransaction(doc) {
       ? item.created_by_admin_id
       : null;
 
+  const adminName = getAdminDisplayName(admin);
+
   return {
     id: toId(item._id),
     transaction_code: item.transaction_code,
@@ -40,9 +59,11 @@ function mapTransaction(doc) {
     paid_at: item.paid_at,
 
     created_by_admin_id: toId(item.created_by_admin_id),
+    created_by: adminName,
+    created_by_name: adminName,
+    created_by_admin_name: adminName,
 
     ticket_number: apprehension?.ticket_number || null,
-    created_by: admin?.full_name || null,
 
     created_at: item.created_at,
     updated_at: item.updated_at,
@@ -112,10 +133,13 @@ const transactionSchema = new mongoose.Schema(
   }
 );
 
+const adminPublicFields =
+  "full_name username email role admin_code first_name middle_name last_name suffix name fullName";
+
 transactionSchema.statics.findAll = async function () {
   const rows = await this.find()
     .populate("apprehension_id", "ticket_number")
-    .populate("created_by_admin_id", "full_name")
+    .populate("created_by_admin_id", adminPublicFields)
     .sort({ created_at: -1 });
 
   return rows.map(mapTransaction);
@@ -124,14 +148,14 @@ transactionSchema.statics.findAll = async function () {
 transactionSchema.statics.findRecordById = async function (id) {
   const row = await this.findById(id)
     .populate("apprehension_id", "ticket_number")
-    .populate("created_by_admin_id", "full_name");
+    .populate("created_by_admin_id", adminPublicFields);
 
   return mapTransaction(row);
 };
 
 transactionSchema.statics.findByApprehensionId = async function (apprehensionId) {
   const rows = await this.find({ apprehension_id: apprehensionId })
-    .populate("created_by_admin_id", "full_name")
+    .populate("created_by_admin_id", adminPublicFields)
     .sort({ created_at: -1 });
 
   return rows.map(mapTransaction);

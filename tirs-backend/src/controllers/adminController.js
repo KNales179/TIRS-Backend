@@ -68,12 +68,12 @@ class AdminController {
         success: true,
         message: "Account created successfully",
         data: {
-          id: result.insertId,
-          admin_code: adminCode,
-          username,
-          role,
+          id: String(result._id || result.id),
+          admin_code: result.admin_code || adminCode,
+          username: result.username,
+          role: result.role,
           temporary_password,
-          must_change_password: true,
+          must_change_password: result.must_change_password,
         },
       });
     } catch (error) {
@@ -121,7 +121,7 @@ class AdminController {
 
       if (
         existingUsername &&
-        Number(existingUsername.id) !== Number(adminId)
+        String(existingUsername._id || existingUsername.id) !== String(adminId)
       ) {
         return res.status(400).json({
           success: false,
