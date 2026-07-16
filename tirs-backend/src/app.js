@@ -59,10 +59,32 @@ app.use("/api/settings", systemSettingRoutes);
 app.use("/api/todas", todaRoutes);
 app.use("/api/uploads", uploadRoutes);
 
-app.use(express.static(path.join(__dirname, "../public")));
+const publicPath = path.join(__dirname, "../public");
 
-app.get(/^\/(?!api).*/, (req, res) => {
-  res.sendFile(path.join(__dirname, "../public/index.html"));
+app.use(
+  express.static(publicPath, {
+    index: false,
+    etag: true,
+    maxAge: "1y",
+    setHeaders(res, filePath) {
+      if (filePath.endsWith("index.html")) {
+        res.setHeader("Cache-Control", "no-store");
+      }
+
+      if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+        res.setHeader("Cache-Control", "public, max-age=31536000, immutable");
+      }
+    },
+  })
+);
+
+app.get(/^\/(?!api).*/, (req, res, next) => {
+  if (!req.accepts("html")) {
+    return next();
+  }
+
+  res.setHeader("Cache-Control", "no-store");
+  res.sendFile(path.join(publicPath, "index.html"));
 });
 
 app.use(errorHandler);
