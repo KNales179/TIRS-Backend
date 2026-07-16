@@ -84,6 +84,8 @@ const uploadSchema = new mongoose.Schema(
         "PAYMENT_RECEIPT",
         "APPREHENSION_DOCUMENT",
         "TRANSACTION_DOCUMENT",
+        "DRIVER_DOCUMENT",
+        "ENFORCER_DOCUMENT",
         "RELEASE_SLIP",
         "ORDER_OF_PAYMENT",
         "OTHER",

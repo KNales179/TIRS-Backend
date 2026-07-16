@@ -31,4 +31,11 @@ router.delete(
   asyncHandler(UploadController.deleteUpload)
 );
 
+router.get(
+  "/:id/file",
+  userAuth,
+  roleAuth("SUPER_ADMIN", "ADMIN"),
+  asyncHandler(UploadController.getUploadFile)
+);
+
 module.exports = router;
