@@ -22,7 +22,14 @@ app.use(
   helmet({
     contentSecurityPolicy: {
       directives: {
-        ...helmet.contentSecurityPolicy.getDefaultDirectives(),
+        defaultSrc: ["'self'"],
+
+        scriptSrc: ["'self'"],
+
+        styleSrc: [
+          "'self'",
+          "'unsafe-inline'",
+        ],
 
         imgSrc: [
           "'self'",
@@ -30,7 +37,19 @@ app.use(
           "https://res.cloudinary.com",
         ],
 
-        "upgrade-insecure-requests": null,
+        connectSrc: [
+          "'self'",
+          "https://res.cloudinary.com",
+        ],
+
+        fontSrc: [
+          "'self'",
+          "data:",
+        ],
+
+        objectSrc: ["'none'"],
+
+        upgradeInsecureRequests: [],
       },
     },
 
@@ -38,6 +57,8 @@ app.use(
     originAgentCluster: false,
   })
 );
+
+
 app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
