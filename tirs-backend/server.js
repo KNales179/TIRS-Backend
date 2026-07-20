@@ -6,6 +6,11 @@ const initDatabase = require("./src/scripts/initDatabase");
 
 const PORT = process.env.PORT || 5000;
 
+require("dotenv").config();
+
+const dns = require("dns");
+dns.setServers(["8.8.8.8", "1.1.1.1"]);
+
 async function startServer() {
   await connectDB();
 
